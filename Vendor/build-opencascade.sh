@@ -117,8 +117,30 @@ quietly cmake --install "$BUILD"
 
 # 3. One dynamic library from all the static ones. Exceptions stay on (BUILD_RELEASE_DISABLE_EXCEPTIONS
 #    above), so a broken file raises an error the wrapper catches instead of crashing.
+#    Only the symbols our own C++ code calls are exported, so the linker drops everything else
+#    (47.6 → 17.9 MB, loading 16 → 3 ms; Lessons §10). They're found by compiling that code
+#    (MeshCADBridge, MeshCADTestSupport) at -O0 and -O2 and listing what it imports. When the
+#    wrapper starts calling another OpenCASCADE function, run this script again.
 libraries=("$INSTALL"/lib/libTK*.a(N))
 (( ${#libraries} > 0 )) || fail "No OpenCASCADE libraries in $INSTALL/lib."
+KIT="$VENDOR/../MeshKit"
+OWN_CODE=("$KIT"/Sources/MeshCADBridge/*.cpp(N) "$KIT"/Tests/MeshCADTestSupport/*.cpp(N))
+(( ${#OWN_CODE} > 0 )) || fail "No C++ sources in MeshKit/Sources/MeshCADBridge."
+SCAN="$WORK/export-scan"
+rm -rf "$SCAN"
+mkdir -p "$SCAN"
+for source in "${OWN_CODE[@]}"; do
+    for level in O0 O2; do
+        quietly xcrun clang++ -c -std=c++17 -arch arm64 -isysroot "$SDK" -mmacosx-version-min="$DEPLOYMENT_TARGET" \
+            -"$level" -isystem "$INSTALL/include/opencascade" \
+            -I "$KIT/Sources/MeshCADBridge" -I "$KIT/Sources/MeshCADBridge/include" -I "$KIT/Tests/MeshCADTestSupport/include" \
+            "$source" -o "$SCAN/${source:t:r}-$level.o"
+    done
+done
+# Only what OpenCASCADE defines (the rest comes from the C++ and system libraries).
+xcrun nm -u "$SCAN"/*.o(N) | grep -v -e ':$' -e '^$' | sort -u >"$SCAN/imported.txt"
+xcrun nm -gUj "${libraries[@]}" | grep -v -e ':$' -e '^$' | sort -u >"$SCAN/defined.txt"
+comm -12 "$SCAN/imported.txt" "$SCAN/defined.txt" >"$SCAN/exports.txt"
 
 rm -rf "$WORK/framework"
 mkdir -p "$FRAMEWORK/Versions/A/Resources"
@@ -128,6 +150,7 @@ quietly xcrun clang++ -dynamiclib -arch arm64 -isysroot "$SDK" \
     -install_name @rpath/OpenCASCADE.framework/Versions/A/OpenCASCADE \
     -current_version "$OCCT_VERSION" -compatibility_version "${OCCT_VERSION%.*}.0" \
     -Wl,-all_load "${libraries[@]}" \
+    -Wl,-dead_strip -Wl,-exported_symbols_list,"$SCAN/exports.txt" \
     -framework AppKit -framework IOKit -lobjc \
     -o "$binary"
 quietly xcrun strip -x "$binary"

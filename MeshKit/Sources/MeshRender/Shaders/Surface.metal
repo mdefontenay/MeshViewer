@@ -43,11 +43,17 @@ vertex SurfaceFragment surface_vertex(uint vertexID [[vertex_id]],
     return out;
 }
 
+/// Meshes: the triangle's part word (part and flags, MVTrianglePartMask); CAD models: 0 (their
+/// triangles are whole faces, and the part comes from the draw).
+static uint triangleWord(uint primitive, constant uint &firstTriangle, const device uint *triangleParts) {
+    return placed ? 0 : triangleParts[firstTriangle + primitive];
+}
+
 /// The fragment's part and CAD face, + 1 each (0: none) for the pick image.
-static uint2 fragmentID(uint flatPart, uint primitive, constant uint &firstTriangle,
-                        const device uint *triangleParts, const device uint *triangleFaces) {
+static uint2 fragmentID(uint flatPart, uint word, uint primitive, constant uint &firstTriangle,
+                        const device uint *triangleFaces) {
     if (placed) return uint2(flatPart + 1, triangleFaces[firstTriangle + primitive] + 1);
-    return uint2(triangleParts[firstTriangle + primitive] + 1, 0);
+    return uint2((word & MVTrianglePartMask) + 1, 0);
 }
 
 /// Lit color of a surface fragment. Half precision: plenty for 8-bit colors, and twice the ALU
@@ -63,12 +69,21 @@ static half3 shade(half3 base, half3 normal, bool frontFacing, constant MVFrameU
     return base * (half3(frame.ambient.rgb) + 0.72h * key + 0.22h * fill) + 0.18h * h;
 }
 
-/// How much of this pixel the nearest triangle edge covers (mesh edges), anti-aliased.
-/// From barycentric coordinates: no edge geometry and no depth fighting.
-static float meshEdgeCoverage(float3 barycentric, constant MVFrameUniforms &frame) {
-    float3 pixels = barycentric / max(fwidth(barycentric), 1e-6);
+/// How much of this pixel the nearest edge of the file's face covers (mesh edges), anti-aliased.
+/// From barycentric coordinates: no edge geometry and no depth fighting. Barycentric x, y, z are
+/// the weights of corners 0, 1, 2, so x is 0 on edge 1–2, y on 2–0, z on 0–1. A cut inside the
+/// face (a quad's diagonal, MVTriangleCut…) is pushed out of reach: only the cells' edges show.
+static float meshEdgeCoverage(float3 pixels, uint word, constant MVFrameUniforms &frame) {
+    uint flags = word >> MVTriangleFlagsShift;
+    pixels += float3((flags & MVTriangleCut12) ? 1e9 : 0, (flags & MVTriangleCut20) ? 1e9 : 0,
+                     (flags & MVTriangleCut01) ? 1e9 : 0);
     float distance = min(pixels.x, min(pixels.y, pixels.z));
     return 1 - smoothstep(frame.edges.x - 0.5, frame.edges.x + 0.5, distance);
+}
+
+/// Distance to each edge in pixels, for `meshEdgeCoverage` (derivatives: computed before any discard).
+static float3 edgePixels(float3 barycentric) {
+    return barycentric / max(fwidth(barycentric), 1e-6);
 }
 
 fragment SurfaceOutput surface_fragment(SurfaceFragment in [[stage_in]],
@@ -80,7 +95,8 @@ fragment SurfaceOutput surface_fragment(SurfaceFragment in [[stage_in]],
                                         const device MVPart *parts [[buffer(MVBufferParts)]],
                                         constant uint &firstTriangle [[buffer(MVBufferFirstTriangle)]],
                                         constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]]) {
-    uint2 id = fragmentID(in.part, primitive, firstTriangle, triangleParts, triangleFaces);
+    uint word = triangleWord(primitive, firstTriangle, triangleParts);
+    uint2 id = fragmentID(in.part, word, primitive, firstTriangle, triangleFaces);
     MVPart part = parts[id.x - 1];
     half3 color = shade(half3(part.color.rgb), in.normal, frontFacing, frame);
     // Selected parts are drawn lighter.
@@ -89,7 +105,7 @@ fragment SurfaceOutput surface_fragment(SurfaceFragment in [[stage_in]],
     }
     // Mesh edges: costs nothing when hidden.
     if (frame.edges.x > 0) {
-        color = mix(color, color * half(1 - frame.edges.y), half(meshEdgeCoverage(barycentric, frame)));
+        color = mix(color, color * half(1 - frame.edges.y), half(meshEdgeCoverage(edgePixels(barycentric), word, frame)));
     }
     SurfaceOutput out;
     out.color = float4(float3(color), 1);
@@ -108,8 +124,12 @@ fragment SurfaceOutput surface_wire_fragment(SurfaceFragment in [[stage_in]],
                                              const device MVPart *parts [[buffer(MVBufferParts)]],
                                              constant uint &firstTriangle [[buffer(MVBufferFirstTriangle)]],
                                              constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]]) {
-    if (meshEdgeCoverage(barycentric, frame) < 0.5) discard_fragment();
-    uint2 id = fragmentID(in.part, primitive, firstTriangle, triangleParts, triangleFaces);
+    // Most pixels are far from every edge: dropped before the triangle's flags are read.
+    float3 pixels = edgePixels(barycentric);
+    if (meshEdgeCoverage(pixels, 0, frame) < 0.5) discard_fragment();
+    uint word = triangleWord(primitive, firstTriangle, triangleParts);
+    if (word >> MVTriangleFlagsShift != 0 && meshEdgeCoverage(pixels, word, frame) < 0.5) discard_fragment();
+    uint2 id = fragmentID(in.part, word, primitive, firstTriangle, triangleFaces);
     MVPart part = parts[id.x - 1];
     half3 color = half3(part.color.rgb) * 0.8h;
     if (part.flags & MVPartFlagSelected) color = mix(color, half3(1), 0.3h);
@@ -119,9 +139,9 @@ fragment SurfaceOutput surface_wire_fragment(SurfaceFragment in [[stage_in]],
     return out;
 }
 
-// Feature edges: one screen-space quad (a 4-vertex strip) per edge, a few pixels wide, pulled
-// toward the viewer by a few pixels' worth of distance at their own depth, so they win against
-// the faces they lie on but not against a face in front of them, at any zoom (Lessons §4).
+// Feature edges: one screen-space quad (a 4-vertex strip) per edge, a few pixels wide, at the
+// edge's own depth. The faces are drawn with a slope-scaled depth bias, so edges win against the
+// faces they lie on but not against a face in front of them, at any zoom (Lessons §4).
 // Drawn as one instanced batch per run of visible parts.
 
 struct EdgeFragment {
@@ -147,9 +167,6 @@ vertex EdgeFragment feature_edge_vertex(uint vertexID [[vertex_id]],
     } else {
         out.part = edgeParts[edge];
     }
-    // Along the line of sight, so the edge stays where it is on screen.
-    pa += (frame.eye.xyz - pa * frame.eye.w) * frame.edgePull.x;
-    pb += (frame.eye.xyz - pb * frame.eye.w) * frame.edgePull.x;
     float4 a = frame.viewProjection * float4(pa, 1);
     float4 b = frame.viewProjection * float4(pb, 1);
     if (a.w <= 0 || b.w <= 0) { // behind the eye (perspective): skip the edge

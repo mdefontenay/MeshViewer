@@ -8,8 +8,14 @@ import SwiftUI
 struct PartsSidebar: View {
     let model: WindowModel
     let triangleCount: Int?
+    /// Faces as the file stores them (a quad is one face): shown instead of the triangles when
+    /// the file has faces that aren't triangles.
+    var faceCount: Int?
     /// Volume meshes: what the file holds; shown instead of the triangle total.
     var volumeInfo: VolumeMeshInfo?
+    var lineCount = 0
+    /// Units and items not drawn (DXF), added to the line.
+    var details: FileDetails?
 
     private var parts: PartsController { model.parts }
 
@@ -39,8 +45,14 @@ struct PartsSidebar: View {
                 Group {
                     if let volumeInfo {
                         Text("\(volumeInfo.formatName) mesh · ^[\(volumeInfo.nodeCount) node](inflect: true) · ^[\(volumeInfo.cellCount) cell](inflect: true) · ^[\(volumeInfo.boundaryFaceCount) boundary face](inflect: true)")
+                    } else if let faceCount, faceCount != triangleCount, lineCount > 0 {
+                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(faceCount) face](inflect: true), ^[\(lineCount) line](inflect: true)\(detailsText)")
+                    } else if let faceCount, faceCount != triangleCount {
+                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(faceCount) face](inflect: true)\(detailsText)")
+                    } else if lineCount > 0 {
+                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(triangleCount) triangle](inflect: true), ^[\(lineCount) line](inflect: true)\(detailsText)")
                     } else {
-                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(triangleCount) triangle](inflect: true)")
+                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(triangleCount) triangle](inflect: true)\(detailsText)")
                     }
                 }
                 .font(.callout)
@@ -50,6 +62,12 @@ struct PartsSidebar: View {
                 .padding(.vertical, 8)
             }
         }
+    }
+
+    /// " · Units: millimeters · 13 items skipped (SPLINE 12, TEXT 1)", or nothing.
+    private var detailsText: String {
+        guard let summary = details?.summary, !summary.isEmpty else { return "" }
+        return " · " + summary
     }
 }
 
@@ -203,7 +221,7 @@ private struct SearchField: NSViewRepresentable {
 
 extension Color {
     init(part: MeshPart) {
-        let c = PartPalette.color(part.colorIndex)
+        let c = part.color
         self.init(.sRGB, red: Double(c.x), green: Double(c.y), blue: Double(c.z))
     }
 }

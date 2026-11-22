@@ -74,7 +74,7 @@ optimization to measure, not a requirement.
 | Render vertices | `node: UInt32` + normal | Only where normals split (§2.4) |
 | Surface normals | `Float32 × 3` | Per render vertex, angle-weighted; CAD: exact |
 | Triangle indices | `UInt32 × 3` | Into render vertices; all parts in one buffer |
-| Triangle → part | `UInt32` | Part table index (meshes; CAD parts drawn one by one) |
+| Triangle → part | `UInt32` | Part table index in the low 28 bits (meshes; CAD parts drawn one by one); `TriangleFlags` in the top 4 (below) |
 | Triangle → CAD face | `UInt32` | CAD only; a face's triangles are consecutive |
 | Volume cells | CSR: `types: UInt8`, `offsets: UInt32`, `nodes: UInt32` | Mixed and polyhedral (faces-of-cell CSR) |
 | Boundary faces | Triangles + `face → cell` `UInt32` | Extracted at load; what's drawn for volume meshes |
@@ -84,6 +84,25 @@ optimization to measure, not a requirement.
 | Feature edges | `nodes: UInt32 × 2`, `parts: UInt32`, sorted by part | Background, once per file (§5.2) |
 | CAD shapes, transforms | `CADStructure` | Each shape once; each part a placed copy with a `float4x4` (Lessons §3) |
 | CAD face borders | `nodes: UInt32 × 2`, `faces: UInt32 × 2` per segment, by shape | The CAD feature edges |
+
+**The file's faces, not only triangles** — quads and polygons are cut into triangles for the GPU, but
+the file's faces stay visible in the data: each triangle's part word carries 4 bits (`TriangleFlags`,
+MeshCore; `MVTriangle…`, MeshShaderTypes.h): which of its edges 0–1, 1–2, 2–0 are cuts inside the
+face (Mesh Edges skips them), and whether it continues the face of the triangle before it (a face's
+triangles are consecutive). No extra array, no extra GPU read: the shader already reads the part word.
+Readers that cut faces pass a byte per triangle (`SurfaceBuilder.build(triangleFlags:)`; `TriangleList`
+collects them in parallel pieces, empty while every face is a triangle), ORed into the part words by
+`PartTable`, which also counts each part's faces (`MeshPart.faceCount`, `MeshModel.faceCount`).
+Code that wants the part masks with `TriangleFlags.partMask`. Part ids are limited to 2²⁸.
+
+**Cell ids for picking and quality (later)** — not stored, and not needed per triangle: a face is
+a triangle without the "same face" bit plus the ones after it that have it, so a picked triangle's
+face (its triangles, its nodes) is a short walk away, and its number in the part is the count of face
+starts before it. For random access (quality colours, a cell field), build once, when first needed,
+a rank index: one `UInt32` per 64 triangles plus a popcount of the start bits (~0.06 B per
+triangle). Readers keep each part's faces in file order, so the file's own face number is that rank
+plus a per-part base (to store at load when a feature needs it). A `UInt32` per triangle (4 B,
++25 % on the triangle arrays) would only be needed if that order ever had to change.
 
 Indices are `UInt32`; order is as read (no reordering unless measured); triangle files' nodes are the
 distinct positions in order of first use (§5.1). Bounds are computed while reading, so the camera
@@ -147,7 +166,7 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
 | Picking volume cells | CPU | BVH over cells, query just behind the surface hit |
 | Cell quality, gradients | GPU (quality: CPU in Double if high-precision, §2.3) | Kernel per cell (gradients Green–Gauss); result is a new field |
 | Parsing, boundary extraction, BVH, feature edges, CAD tessellation and exact areas/volumes (OpenCASCADE), measurements, CFD maths, inflation layers | CPU | Parallel where large (§5, §7); Double for precise maths |
-| Feature edges drawing | GPU | One instanced batch, a 4-vertex screen-space strip per edge (1.5 pt), pulled toward the eye by pixels' worth of distance at its depth (Lessons §4). CAD: one batch per part, its visible borders |
+| Feature edges drawing | GPU | One instanced batch, a 4-vertex screen-space strip per edge (1.5 pt), at its own depth; faces are drawn with a slope-scaled depth bias (pushed back by their own depth change across ~3 px), so edges win on their faces and lose to anything in front (Lessons §4). CAD: one batch per part, its visible borders |
 | Faces off | GPU | Mesh edges only: surface triangles with a fragment shader that `discard`s all but edge pixels (only in that mode). Feature edges only: the edge batch alone |
 | Screenshots | GPU off-screen, same renderer | Vector SVG: CPU projection + painter's sort (Lessons §4) |
 
@@ -157,6 +176,9 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
   uniforms in three rotating buffers with a semaphore.
 - Mesh edges come from barycentric coordinates in the surface shader (no geometry, no depth
   fighting, free when hidden); hidden while the camera moves, back 0.3 s later (Lessons §4).
+  They are the file's face edges: a triangle's cut edges (`TriangleFlags`, §2) are pushed out of
+  reach, so quads and polygons show no diagonals or fans. Faces-off mode discards far pixels
+  before it reads the flags.
   The surface shader uses half precision and a half-precision normal varying (Lessons §4).
 - Frame encoding runs on the main thread (< 0.5 ms); if it ever exceeds 1 ms it moves to a render thread.
 
@@ -180,7 +202,7 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
 ## 5. Reading files
 
 - `MappedFile`: `mmap(PROT_READ, MAP_PRIVATE)` + `madvise`; no `Data(contentsOf:)`, no temporary buffer.
-- **Binary formats** (UGRID, binary STL/OpenFOAM, Fluent/Gmsh binary sections): split into ranges,
+- **Binary formats** (UGRID, binary STL/OpenFOAM, Fluent/Gmsh binary sections, §5.6): split into ranges,
   converted in parallel (byte-swap, Float64 → Float32) into final arrays allocated once from header lengths.
 - **Text formats** (Tecplot, ASCII OpenFOAM/Gmsh/STL, DXF): chunks split at line ends, parsed in
   parallel by a locale-free number parser (not `strtod`/`Scanner`) into per-chunk arrays, then one
@@ -188,6 +210,10 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
 - **HDF5 (CGNS)** and **OpenCASCADE (STEP)** open by path (the `DocumentReader` gets the URL).
 - **Show something early**: bounds, then the boundary surface; volume cells, fields and feature
   edges follow while the window is usable.
+- **Faces cut into triangles keep their shape** (§2, Lessons §2): every reader that cuts a quad or
+  polygon (UGRID, CGNS, Fluent, Gmsh surface and outer faces, 2D Fluent cells, DXF, OBJ, PLY) flags
+  the cuts, so Mesh Edges shows the file's faces and counts are the file's faces. STEP is not
+  concerned: OpenCASCADE's triangles are display triangles, and the face borders are drawn instead.
 - Readers are registered by `UTType` (`MeshFormat`), one file per format, with fixtures written by
   its tests including the bad cases of Lessons §2. Errors are `MeshReadError`, a full sentence
   (plus line number for text), shown in a sheet on the window.
@@ -319,6 +345,88 @@ Step 3 of 3 of the CFD mesh files. Volume cells come with the Section tool.
   them by itself), polar/cylindrical coordinates, rind and element ranges with gaps, boundary
   extraction from volume cells.
 
+### 5.6 Fluent and Gmsh (`.msh`)
+
+One extension, two formats: `MSHReader` (MeshCore) tells them apart from the first bytes ("(" Fluent,
+"$" Gmsh; HDF5 Fluent files get a message). Type `com.mdefontenay.meshviewer.msh`, imported in
+Info.plist with a Viewer document type. Boundary surfaces only; volume cells come with the Section tool.
+Both build `MSHPart`s (triangle pieces per part) → `MSHSurface.build` → `IndexedCorners` → `SurfaceBuilder`.
+
+- **Fluent** (`FluentSections`, `FluentReader`): one sequential scan of the S-expression sections
+  reads headers and finds each body (ASCII bodies end at the first ")", found with `memchr`; binary
+  bodies, 20xx single / 30xx double, have a size from the header, or are walked for mixed and
+  polygonal faces; unknown binary sections end at "End of Binary Section"); text and binary
+  sections mix freely (Lessons §2). Then node and boundary-face bodies are parsed in parallel
+  pieces (text cut at line ends, binary by face ranges), hexadecimal without Strings.
+  Boundary faces: one cell is 0; interior zones (types 2, 0x1f) are never parsed. Faces are flipped
+  so normals point out (Fluent's node order points to c0). One part per face zone, named by
+  sections 39/45 ("Zone N" without). Cells counted from the cell zones' headers (else the declaration).
+- **Fluent 2D** (`FluentFlat`): faces are edges, so the cells are drawn flat (z = 0), each fanned
+  from its center, one part per cell zone; the boundary edges are lines (§5.7), one part per boundary zone.
+- **Gmsh** (`GmshReader`, `GmshElements`): formats 2.2 and 4.1, ASCII and binary (little-endian,
+  size_t 8 or 4). `$PhysicalNames`, `$Entities` (4.1: an entity's first physical group), `$Nodes`,
+  `$Elements`; other sections skipped. Node tags → numbers by `NodeTags` (dense: an offset; else a
+  table in lazily zeroed memory). Element blocks located sequentially, parsed in parallel; binary
+  volume cells written in place into arrays sized from the block headers. Higher-order elements:
+  corners only. Parts: surface physical groups (named, else "Physical Surface N"), then surfaces
+  without a group ("Surface N"). Cells = volume elements.
+- **Outer faces** (`OuterFaces`, MeshCore Building): a file with no surface elements shows the
+  faces used by one volume cell: 64-bit hash of sorted corners, counting sort into ≤ 1 K buckets
+  (count, scatter, in parallel), per-bucket open-addressing table in cache; parts per volume
+  physical group. Orientation from Gmsh's corner order (outward).
+- Errors: case file without mesh, data file, HDF5 Fluent, other Gmsh versions (named), missing
+  nodes, unknown element types, line numbers for text.
+- Measured (3.0b1, M2, Release app, warm): `blunt_cone.msh` (2D Fluent, 30 K cells, 120 K triangles):
+  first image 267 ms after the open, app peak 152 MB. 6 M tetrahedra, Gmsh 4.1 binary, volume
+  only (272 MB, generated): read 124–146 ms (elements 21, outer faces 116), first image 489–514 ms,
+  app peak 447 MB. Release test build: 320–330 ms (the reader runs beside the test harness).
+- Not yet: Fluent HDF5 (`.msh.h5`), big-endian Gmsh files, Gmsh 4.0 and 1.0, periodic and
+  hanging-node (parent/child) faces, Gmsh 2D boundary lines (line elements), Gmsh partitioned files.
+
+### 5.7 DXF drawings and model lines
+
+- **Type** `com.mdefontenay.meshviewer.dxf` (macOS declares none), imported with a Viewer document type.
+  ASCII only: binary DXF ("AutoCAD Binary DXF") and DWG content ("AC10xx") get their own message.
+- **Pairs** (`DXFPairs`): code line, value line, found with `memchr` in the mapped file; numbers parsed
+  by `TextCursor` only when asked; names (layers, blocks, types) numbered by `DXFNames` from the bytes
+  (case-insensitive hash, last-name cache), so no String per line. One sequential pass: an entity's
+  meaning depends on the ones before it (POLYLINE … VERTEX … SEQEND, BLOCK … ENDBLK), and a "0" line
+  can't be told from a value without parsing from the start.
+- **Entities** (`DXFEntities`) into each block's `DXFGeometry` (Double triangles and segments with a
+  layer each, the INSERTs, skipped counts): 3DFACE, SOLID (corners 1 2 4 3, in its plane), MESH (level-0
+  cage), POLYLINE polyface (face records) and polygon mesh (M × N, closed flags, fitted grid), LINE,
+  LWPOLYLINE and 2D POLYLINE (plane from the extrusion, arbitrary axis algorithm; bulges as arcs in
+  ≤ 10° steps), 3D POLYLINE. Paper space (67 = 1) is ignored. Anything else is counted by type.
+- **Placing** (`DXFReader`): the model space is walked twice through its INSERTs (MINSERT grids, nested
+  to depth 32, cycles cut): once to count each layer's triangles and segments, once to write them,
+  transformed (extrusion · insertion point · rotation · offset · scale · −base), straight into the
+  `SoupCorners` and segment arrays at their layer's place. Layer-0 entities in a block take the
+  INSERT's layer; the Defpoints layer is never drawn. A missing block counts as a skipped INSERT.
+- **Parts**: one per layer that draws something, in table order, named from the LAYER table, with its
+  color (420 true color, else ACI; 7, BYBLOCK and BYLAYER use the palette: `MeshPart.fileColor`) and
+  `startsHidden` when off (negative color) or frozen. `FileDetails`: `$INSUNITS` unit name and the
+  skipped items, shown after the totals under the parts list.
+- **Model lines** (`ModelLines`, `LineBuilder`, MeshCore): segments with two nodes of their own after
+  the surface's (not welded), a part per segment and a range per part. `LineBuilder` joins them to a
+  surface (or makes a lines-only model with empty triangle arrays), renumbering the surface's parts.
+  Drawn always, after the faces, with the feature-edge pipeline (screen-space quads, 1.5 pt) in the
+  part's own color, one instanced draw per run of visible parts; they write part ids, so picking and
+  the outline work. Feature edges and volumes aren't computed for lines-only models.
+- **Curves** (`DXFCurves`): CIRCLE, ARC, ELLIPSE are one exact ellipse `c + u cos t + v sin t` (plane
+  from the extrusion); SPLINE is a NURBS, degree 1–5 (de Boor, homogeneous, weights, knots; missing
+  knots → clamped uniform), or a Catmull-Rom through the fit points when there are no control points.
+  They stay exact until placed: an INSERT's affine transform maps the ellipse's axes and the spline's
+  control points, so non-uniform scale turns circles into ellipses exactly. Then they're cut into
+  segments in the count pass (kept per layer, copied after the other segments in the write pass).
+  **Tolerance** = 2·10⁻⁴ of the drawing's bounding radius, found by a first pass over everything
+  placed (only when the file has curves): fixed at load, not per zoom; re-cutting on zoom would need
+  new line buffers per zoom level (a renderer change, not a small one). A circle is ≥ 4 segments
+  (at most 4096), a spline span 1–512 from its control polygon's bend (an estimate). Splines with
+  < 2 points or degree outside 1–5 are skipped and counted.
+- Measured (3.0b1, M2, test build): `coupler.dxf` (430 lines, 57 items skipped) 1 ms; generated
+  198 MB file (1 M 3DFACE quads, 2 K lines, 1 K inserts → 2 M triangles) 1.36–1.43 s, peak 784 MB.
+- Not yet: re-cutting curves when zooming, entity colors, 3DSOLID/ACIS, text, hatches, dimensions.
+
 ## 6. Quick Look extensions
 
 - Three bundles, one codebase: app, **Preview extension** (space bar), **Thumbnail extension**
@@ -368,13 +476,17 @@ Step 3 of 3 of the CFD mesh files. Volume cells come with the Section tool.
   - `Vendor/build-opencascade.sh` builds **8.0.1** (pinned commit, checked), arm64, macOS 27: the 25
     toolkits STEP/IGES/BREP reading and meshing need (XCAF still pulls `TKV3d`/`TKService`; no OpenGL,
     FreeType, Draw, Tcl, docs, tests), static, linked into **one dynamic `OpenCASCADE.framework`**
-    (46 MB: one library to load, replaceable as the LGPL requires). Exceptions stay on in Release
+    (17.9 MB: one library to load, replaceable as the LGPL requires). It exports only the ~110
+    symbols our C++ code calls (the script compiles `MeshCADBridge` and `MeshCADTestSupport` against
+    the headers to list them) and the linker dead-strips the rest: 47.6 → 17.9 MB. Rerun the script
+    when the wrapper calls a new OpenCASCADE function (the link error names it). Exceptions stay on in Release
     (Lessons §3). Outputs (`Vendor/OpenCASCADE.xcframework`, `Vendor/OpenCASCADE-headers/`) not
     committed; headers reach only `MeshCADBridge` (`-isystem`, from `Context.packageDirectory`).
     License files are in the framework's Resources; About links to them and the source.
   - Xcode embeds and signs the framework itself (package binary target).
   - **In the app, not an XPC service** (measured 3.0b1, M2): launch to "finished launching" 145–186 ms
-    warm, framework load 16–25 ms, first load of a new copy 0.45–0.67 s once (Lessons §10);
+    warm, framework load 3–4 ms (16–19 ms before dead stripping), first load of a new copy 0.28 s
+    once (0.57 s before; Lessons §10);
     `nose_cone_avbay.step` (16.5 MB, 289 parts): 3.1 s, peak 761 MB during translation, 64 MB after
     (27 MB before; model 6 MB; Lessons §3). Revisit an XPC service (`CADService.xpc`, triangles back
     in shared memory) if larger files push the peak past ~2 GB, OpenCASCADE crashes on real files,
@@ -438,7 +550,7 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   undoes exactly). Drag orbits, Shift-drag or right-drag pans. `Camera.OrbitStyle.turntable` (about
   +Z, stops at the poles) is ready for a later setting (`MeshRenderer.orbitStyle`).
 - Standard views (⌘1–4) upright with Z up. **Rotate Camera 90° Left** (⌘L, toolbar): a quarter turn
-  counterclockwise about the line of sight (not shown for 2D files later).
+  counterclockwise about the line of sight (also in 2D, where it turns the picture in the plane).
 - **Zoom** = `halfHeight` at the target for both projections, so parallel ↔ perspective (⌘5) keeps
   the size. **Parallel by default.**
 - **Zoom toward the pointer** scales the camera about the point under it at the target's depth
@@ -452,6 +564,17 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   **Isometric, X, Y, Z** (⌘1–4) turn and fit; X, Y, Z look from the + side, again from the −; from
   above or below, +Y is up. Zoom To fits chosen parts. All framed between the panels. Near/far from
   scene bounds every frame; in parallel the eye sits behind the bounding sphere (Lessons §5).
+- **2D mode** (`ViewPlane`, `MeshRenderer.viewPlane`): a model whose points all lie in one plane
+  (within 1e-5 of its diagonal; never STEP) looks straight at it, parallel only, no orbit (a plain
+  drag pans). An axis plane is read from the bounds alone (O(1), before the first image); any other
+  plane takes a 4096-point sample and one checking pass in the background (`WindowModel`). The side
+  to look from is +Z, −Y, +X so the front view has X right and Z (or Y) up. Toolbar: Isometric, X,
+  Y, Z and Perspective go away; mesh files get **Flip** (⌘2, a half turn about the up direction,
+  its own Undo step). Rotate 90° stays.
+- **DXF look** (`MeshModel.isDrawing`): white lines and surfaces on black whatever the appearance
+  (the renderer swaps the background and writes the part table colors, orange when selected), no
+  sidebar (toolbar button and menu item hidden), the units/skipped line as the window subtitle,
+  no Analyze tab; a flat DXF has neither Flip nor XYZ buttons.
 - Continuous moves hide mesh edges until 0.3 s after the last (if Hide While Moving is on, unless
   they're the only thing drawn); discrete changes don't.
 - **Undo** (`CameraHistory`): the renderer reports each change with the camera before it. Orbit, pan
@@ -499,13 +622,14 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
 
 ## 9. Speed targets
 
-Reference: Apple M2 (4P + 4E cores), 8 GB. Signposts, warm file cache unless stated. Read times:
+Reference: Apple M2 (4P + 4E cores), 8 GB. Signposts, warm file cache unless stated. Tests run
+with `-enableCodeCoverage NO` (coverage counters make parallel code 2–3× slower, Lessons §10). Read times:
 `ReadPerformanceTests` (generates the files). First image: the app logs "First image of N triangles …
 ms after the open started" (`/usr/bin/log stream --predicate 'subsystem == "MeshViewer"'`), app already running.
 
 | What | Target |
 | --- | --- |
-| Launch to first window frame | < 400 ms cold, < 200 ms warm — **145–186 ms** warm to "finished launching" (Debug), OpenCASCADE 16–25 ms; + 0.45–0.67 s once after each install |
+| Launch to first window frame | < 400 ms cold, < 200 ms warm — **145–186 ms** warm to "finished launching" (Debug), OpenCASCADE 3–4 ms (was 16–19); + 0.28 s once after each install (was 0.57) |
 | Open: STEP | No target — **measured** `nose_cone_avbay.step` (16.5 MB, 289 parts, 273 shapes, 5793 faces, 170 k triangles drawn, 156 k stored): 3.12–3.17 s (translate 2.0, mesh 1.05, model 0.04; before step 2: 3.08–3.14 s); `onera_m6.step`: 36 ms warm, 88 ms first (before step 2: 35 / 105 ms) |
 | STEP level change | Background, with progress — nose cone, no translation: Very Coarse 0.49 s (78 k triangles), Coarse 0.71 s (110 k), Medium 1.07 s (170 k), Fine 3.0 s (377 k), Very Fine 12.9 s (1.24 M); ~2 of 8 cores busy (Lessons §3) |
 | Hide Face | Next frame (< 8 ms) — **measured** off-screen, nose cone, 2560 × 1664: 4.7 ms (CPU encode 0.29 ms for 289 parts, GPU 3.5 ms); two boxes 0.3 ms |

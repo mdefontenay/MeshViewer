@@ -10,10 +10,12 @@ struct ViewCommands: Commands {
     var body: some Commands {
         CommandGroup(before: .sidebar) {
             Group {
-                Button((window?.showsSidebar ?? true) ? "Hide Sidebar" : "Show Sidebar") {
-                    window?.showsSidebar.toggle()
+                if window?.hasSidebar ?? true {
+                    Button((window?.showsSidebar ?? true) ? "Hide Sidebar" : "Show Sidebar") {
+                        window?.showsSidebar.toggle()
+                    }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
                 }
-                .keyboardShortcut("s", modifiers: [.control, .command])
                 Button((window?.showsInspector ?? true) ? "Hide Inspector" : "Show Inspector") {
                     window?.showsInspector.toggle()
                 }
@@ -27,18 +29,25 @@ struct ViewCommands: Commands {
             Group {
                 Button("Fit") { window?.viewport.fit() }
                     .keyboardShortcut("0")
-                Button("Isometric") { window?.viewport.look(.isometric) }
-                    .keyboardShortcut("1")
-                Button("X") { window?.viewport.look(.x) }
-                    .keyboardShortcut("2")
-                Button("Y") { window?.viewport.look(.y) }
-                    .keyboardShortcut("3")
-                Button("Z") { window?.viewport.look(.z) }
-                    .keyboardShortcut("4")
-                Toggle("Perspective", isOn: Binding(
-                    get: { window?.viewport.isPerspective ?? false },
-                    set: { window?.viewport.setPerspective($0) }))
-                    .keyboardShortcut("5")
+                if window?.viewport.is2D == true {
+                    if window?.isDrawing != true {
+                        Button("Flip") { window?.viewport.flip() }
+                            .keyboardShortcut("2")
+                    }
+                } else {
+                    Button("Isometric") { window?.viewport.look(.isometric) }
+                        .keyboardShortcut("1")
+                    Button("X") { window?.viewport.look(.x) }
+                        .keyboardShortcut("2")
+                    Button("Y") { window?.viewport.look(.y) }
+                        .keyboardShortcut("3")
+                    Button("Z") { window?.viewport.look(.z) }
+                        .keyboardShortcut("4")
+                    Toggle("Perspective", isOn: Binding(
+                        get: { window?.viewport.isPerspective ?? false },
+                        set: { window?.viewport.setPerspective($0) }))
+                        .keyboardShortcut("5")
+                }
                 Button("Rotate Camera 90° Left") { window?.viewport.rotateLeft() }
                     .keyboardShortcut("l")
                 Divider()

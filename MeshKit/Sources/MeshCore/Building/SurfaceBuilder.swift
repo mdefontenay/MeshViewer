@@ -14,6 +14,9 @@ import simd
 /// 4. Nodes and render vertices are numbered in order of first use in the file (prefix sums),
 ///    so the GPU reads positions mostly in order.
 ///
+/// Readers that cut quads and polygons into triangles pass `triangleFlags` (`TriangleFlags`, a
+/// byte per triangle): they end up in the triangles' part words.
+///
 /// Temporary memory: 20 bytes per corner on top of the result (600 MB at 10 M triangles).
 package enum SurfaceBuilder {
     /// Faces meeting at more than this angle are shaded with separate normals.
@@ -22,7 +25,8 @@ package enum SurfaceBuilder {
 
     package static func build<Source: CornerPositions>(
         _ source: Source, partNames: [String], runs: [PartRun],
-        partAssemblies: [Int?] = [], assemblies: [PartAssembly] = [], volumeInfo: VolumeMeshInfo? = nil
+        partAssemblies: [Int?] = [], assemblies: [PartAssembly] = [], volumeInfo: VolumeMeshInfo? = nil,
+        triangleFlags: SharedArray<UInt8>? = nil
     ) throws -> MeshModel {
         let cornerCount = source.cornerCount
         guard cornerCount >= 3 else { throw MeshReadError.noTriangles }
@@ -116,7 +120,8 @@ package enum SurfaceBuilder {
                 }
             }
         }
-        let table = PartTable(names: partNames, assemblies: partAssemblies, runs: runs, triangleCount: triangleCount)
+        let table = PartTable(names: partNames, assemblies: partAssemblies, runs: runs, triangleCount: triangleCount,
+                              flags: triangleFlags)
         let parts = signposter.withIntervalSignpost("Part bounds") {
             table.parts(bounds: table.bounds(indices: indices, vertexNodes: vertexNodes, positions: positions))
         }

@@ -5,7 +5,7 @@ import simd
 /// What moved the camera, for Undo: continuous moves of the same kind merge (Lessons §9).
 public enum CameraChange: Sendable, Equatable {
     case orbit, pan, zoom
-    case fit, look(Camera.Preset), projection(Camera.Projection), zoomTo, rotateLeft
+    case fit, look(Camera.Preset), projection(Camera.Projection), zoomTo, rotateLeft, flip
 
     public var isContinuous: Bool {
         switch self {
@@ -43,6 +43,7 @@ extension MeshRenderer {
 
     /// Looks from a standard direction and fits the visible parts.
     public func look(_ preset: Camera.Preset) {
+        guard viewPlane == nil else { return }
         change(.look(preset)) {
             $0.look(preset)
             $0.fit(visibleBounds, aspect: geometry.aspect)
@@ -62,13 +63,29 @@ extension MeshRenderer {
         change(.rotateLeft) { $0.rotateLeft() }
     }
 
+    /// 2D models: looks from the other side of the plane.
+    public func flip() {
+        guard viewPlane != nil else { return }
+        change(.flip) { $0.flip() }
+    }
+
+    /// Makes the view 2D: straight at the plane with this normal, parallel, no orbiting (nil: 3D again).
+    /// Framed again at the next frame, as a new model is.
+    public func setViewPlane(_ normal: SIMD3<Double>?) {
+        guard normal != viewPlane else { return }
+        viewPlane = normal
+        if normal != nil { needsFit = true }
+        requestFrame()
+    }
+
     public func setProjection(_ projection: Camera.Projection) {
-        guard projection != camera.projection else { return }
+        guard viewPlane == nil, projection != camera.projection else { return }
         change(.projection(projection)) { $0.setProjection(projection) }
     }
 
     /// Orbits; `dx`, `dy` in points, y up.
     public func orbit(dx: Double, dy: Double) {
+        guard viewPlane == nil else { return }
         change(.orbit) { [orbitStyle] in $0.orbit(dx: dx, dy: dy, style: orbitStyle) }
     }
 

@@ -59,6 +59,7 @@ struct DocumentWindow: View {
             }
         .focusedSceneValue(\.window, model)
         .toolbar { toolbar }
+        .navigationSubtitle(document.loaded?.model.isDrawing == true ? document.loaded?.model.details?.summary ?? "" : "")
         .onAppear { model.undoManager = undoManager }
         .onChange(of: undoManager) { _, manager in model.undoManager = manager }
         .onChange(of: document.loaded.map { ObjectIdentifier($0.mesh) }, initial: true) { _, _ in
@@ -84,16 +85,19 @@ struct DocumentWindow: View {
         private func visibleInsets(top: Double) -> ViewportGeometry.Insets {
             ViewportGeometry.Insets(
                 top: top,
-                leading: model.showsSidebar ? sidebarWidth : 0,
+                leading: model.showsSidebar && model.hasSidebar ? sidebarWidth : 0,
                 trailing: model.showsInspector ? inspectorWidth : 0)
         }
 
         private var panels: some View {
             HStack(alignment: .top, spacing: 0) {
-                if model.showsSidebar {
+                if model.showsSidebar && model.hasSidebar {
                     GlassPanel(width: $sidebarWidth, edge: .leading, docked: true) {
                         PartsSidebar(model: model, triangleCount: document.loaded?.model.drawnTriangleCount,
-                                     volumeInfo: document.loaded?.model.volumeInfo)
+                                     faceCount: document.loaded?.model.faceCount,
+                                     volumeInfo: document.loaded?.model.volumeInfo,
+                                     lineCount: document.loaded?.model.lineCount ?? 0,
+                                     details: document.loaded?.model.details)
                             .padding(.top, 52)
                     }
                     .ignoresSafeArea(.container, edges: .top)
@@ -102,7 +106,7 @@ struct DocumentWindow: View {
                 Spacer(minLength: 0)
                 if model.showsInspector {
                     GlassPanel(width: $inspectorWidth, edge: .trailing, docked: true) {
-                        InspectorView(tab: $inspectorTab, document: document)
+                        InspectorView(tab: $inspectorTab, document: document, isDrawing: model.isDrawing)
                             .padding(.top, 52)
                     }
                     .ignoresSafeArea(.container, edges: .top)
@@ -115,38 +119,51 @@ struct DocumentWindow: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button("Sidebar", systemImage: "sidebar.leading") { model.showsSidebar.toggle() }
-                .help("Sidebar (⌃⌘S)")
+        if model.hasSidebar {
+            ToolbarItem(placement: .navigation) {
+                Button("Sidebar", systemImage: "sidebar.leading") { model.showsSidebar.toggle() }
+                    .help("Sidebar (⌃⌘S)")
+            }
         }
         ToolbarItemGroup {
             Group {
                 Button("Fit", systemImage: "arrow.up.left.and.arrow.down.right") { model.viewport.fit() }
                     .help("Fit (⌘0)")
-                Button("Isometric", systemImage: "cube") { model.viewport.look(.isometric) }
-                    .help("Isometric (⌘1)")
-                Button("X", systemImage: "x.square") { model.viewport.look(.x) }
-                    .help("X (⌘2)")
-                Button("Y", systemImage: "y.square") { model.viewport.look(.y) }
-                    .help("Y (⌘3)")
-                Button("Z", systemImage: "z.square") { model.viewport.look(.z) }
-                    .help("Z (⌘4)")
-                // Later: not shown for 2D files.
+                if model.viewport.is2D {
+                    // A DXF drawing is always seen from the front.
+                    if !model.isDrawing {
+                        Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                            model.viewport.flip()
+                        }
+                        .help("Flip (⌘2)")
+                    }
+                } else {
+                    Button("Isometric", systemImage: "cube") { model.viewport.look(.isometric) }
+                        .help("Isometric (⌘1)")
+                    Button("X", systemImage: "x.square") { model.viewport.look(.x) }
+                        .help("X (⌘2)")
+                    Button("Y", systemImage: "y.square") { model.viewport.look(.y) }
+                        .help("Y (⌘3)")
+                    Button("Z", systemImage: "z.square") { model.viewport.look(.z) }
+                        .help("Z (⌘4)")
+                }
                 Button("Rotate Camera 90° Left", systemImage: "rotate.left") { model.viewport.rotateLeft() }
                     .help("Rotate Camera 90° Left (⌘L)")
             }
             .disabled(!model.hasModel)
         }
-        ToolbarSpacer(.fixed)
-        ToolbarItemGroup {
-            Group {
-                Toggle(isOn: Binding(get: { model.viewport.isPerspective },
-                                        set: { model.viewport.setPerspective($0) })) {
-                    Label("Perspective", systemImage: "perspective")
+        if !model.viewport.is2D {
+            ToolbarSpacer(.fixed)
+            ToolbarItemGroup {
+                Group {
+                    Toggle(isOn: Binding(get: { model.viewport.isPerspective },
+                                            set: { model.viewport.setPerspective($0) })) {
+                        Label("Perspective", systemImage: "perspective")
+                    }
+                    .help("Perspective (⌘5)")
                 }
-                .help("Perspective (⌘5)")
+                .disabled(!model.hasModel)
             }
-            .disabled(!model.hasModel)
         }
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {

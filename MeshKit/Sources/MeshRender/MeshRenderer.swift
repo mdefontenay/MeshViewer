@@ -18,6 +18,8 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
     public internal(set) var camera = Camera(yaw: Camera.isometricYaw, pitch: Camera.isometricPitch)
     /// Free by default; a turntable (around Z) can be offered later in Settings.
     public var orbitStyle = Camera.OrbitStyle.free
+    /// 2D models: the normal of the plane the camera looks straight at (set by `setViewPlane`).
+    public internal(set) var viewPlane: SIMD3<Double>?
     /// Background colors in linear RGB; set from the view's light or dark appearance.
     public var background = Background.light {
         didSet { if background != oldValue { requestFrame() } }
@@ -57,6 +59,8 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
     /// Feature edges, once computed, and the ranges of them to draw (visible parts, merged).
     var featureEdges: FeatureEdgeBuffers?
     var featureEdgeSpans: [Range<Int>] = []
+    /// The model's lines to draw: visible parts' segments, merged.
+    var lineSpans: [Range<Int>] = []
     let partIDs: PartIDBuffer
     /// An action waiting for its frame, to log the time until that frame is on screen.
     var pendingInteraction: (name: String, start: ContinuousClock.Instant)?
@@ -71,6 +75,7 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         public var bottom: SIMD3<Float>
         // sRGB values, converted to linear light for the sRGB drawable.
         public static let light = Background(top: linear(0.94, 0.95, 0.97), bottom: linear(0.78, 0.80, 0.84))
+        public static let black = Background(top: .zero, bottom: .zero)
         public static let dark = Background(top: linear(0.26, 0.27, 0.30), bottom: linear(0.10, 0.10, 0.12))
 
         /// sRGB components to linear light.
@@ -110,7 +115,7 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         self.openStart = openStart
         featureEdges = nil
         if !keepingPartStates {
-            hiddenParts = []
+            hiddenParts = Set(mesh?.model.parts.filter(\.startsHidden).map(\.id) ?? [])
             selectedParts = []
             hiddenFaces = [:]
         }
@@ -168,6 +173,8 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
 
     private func encodeScene(_ encoder: any MTLRenderCommandEncoder, geometry: ViewportGeometry,
                              pixelsPerPoint: Double, drawableSize: SIMD2<Float>) {
+        // A CAD drawing (DXF) is always on black, whatever the appearance.
+        let background = mesh?.model.isDrawing == true ? Background.black : self.background
         var colors = MVBackgroundUniforms(top: SIMD4(background.top, 1), bottom: SIMD4(background.bottom, 1))
         encoder.setRenderPipelineState(context.backgroundPipeline)
         encoder.setDepthStencilState(context.noDepth)
@@ -178,6 +185,7 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         if needsFit {
             needsFit = false
             camera = Camera(yaw: Camera.isometricYaw, pitch: Camera.isometricPitch, projection: camera.projection)
+            if let viewPlane { camera.face(viewPlane) }
             camera.fit(visibleBounds, aspect: geometry.aspect)
         }
         let bounds = mesh.model.bounds
@@ -186,16 +194,13 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         let lights = camera.lights()
         let meshEdgeHalfWidth = meshEdgesVisible ? Float(display.meshEdgeWidth * 0.5 * pixelsPerPoint) : 0
         let featureEdgeHalfWidth = DisplayOptions.featureEdgeWidth * 0.5 * pixelsPerPoint
-        // Enough to win against the faces an edge lies on across its width, sloped up to ~60°.
-        let pull = camera.pullTowardEye(pixels: 2 * (featureEdgeHalfWidth + 1),
-                                        viewHeight: geometry.visibleHeight * pixelsPerPoint, scene: bounds)
         var frame = MVFrameUniforms(
             viewProjection: geometry.clipTransform * camera.viewProjection(aspect: geometry.aspect, scene: bounds),
             keyLight: SIMD4(lights.key, 0), fillLight: SIMD4(lights.fill, 0),
             viewDirection: SIMD4(lights.view, 0), ambient: SIMD4(0.2, 0.2, 0.22, 0),
             edges: SIMD4(meshEdgeHalfWidth, 0.6, 0, 0),
             lines: SIMD4(Float(featureEdgeHalfWidth), display.faces ? 1 : 0, drawableSize.x, drawableSize.y),
-            eye: pull.eye, edgePull: SIMD4(pull.amount, 0, 0, 0))
+            reserved: .zero)
 
         encoder.setDepthStencilState(context.depthTest)
         encoder.setFrontFacing(.counterClockwise)
@@ -216,6 +221,11 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         // Faces (with mesh edges drawn on them), or without faces, the mesh edges alone.
         if display.faces || meshEdgeHalfWidth > 0 {
             encoder.setRenderPipelineState(display.faces ? pipelines.surface : pipelines.surfaceWire)
+            // Faces move back by their own depth change across a line's half width and a bit:
+            // lines win against the faces they lie on (even steep ones) yet lose to a face just
+            // in front of them, however thin, at any zoom (Lessons §4). Free: fixed-function.
+            let lineReach = Float(max(featureEdgeHalfWidth, DisplayOptions.lineWidth * 0.5 * pixelsPerPoint))
+            encoder.setDepthBias(-16, slopeScale: -(1.5 * lineReach + 1), clamp: 0)
             encoder.setVertexBuffer(mesh.vertexNodes, offset: 0, index: Int(MVBufferVertexNodes))
             encoder.setVertexBuffer(mesh.normals, offset: 0, index: Int(MVBufferNormals))
             encoder.setFragmentBuffer(mesh.triangleParts, offset: 0, index: Int(MVBufferTriangleParts))
@@ -236,6 +246,25 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
                 // One draw per run of visible triangles: hidden parts are skipped, nothing is rebuilt.
                 for span in drawSpans { draw(span.first..<(span.first + span.count)) }
             }
+            encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
+        }
+
+        // The model's lines, in their part's color whether faces are shown or not.
+        if let lineNodes = mesh.lineNodes, !lineSpans.isEmpty {
+            var lineFrame = frame
+            lineFrame.lines.x = Float(DisplayOptions.lineWidth * 0.5 * pixelsPerPoint)
+            lineFrame.lines.y = 0
+            encoder.setRenderPipelineState(context.meshPipelines.featureEdge)
+            encoder.setVertexBytes(&lineFrame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
+            encoder.setFragmentBytes(&lineFrame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
+            encoder.setVertexBuffer(lineNodes, offset: 0, index: Int(MVBufferEdgeNodes))
+            encoder.setVertexBuffer(mesh.lineParts, offset: 0, index: Int(MVBufferEdgeParts))
+            for span in lineSpans {
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
+                                       instanceCount: span.count, baseInstance: span.lowerBound)
+            }
+            encoder.setVertexBytes(&frame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
+            encoder.setFragmentBytes(&frame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
         }
 
         // Feature edges: one instanced batch per run of visible parts (one batch when all are

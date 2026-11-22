@@ -142,6 +142,32 @@ struct TextCursor {
         return negative ? -value : value
     }
 
+    /// Parses a hexadecimal whole number like `1a2f` (Fluent). Returns nil (without moving) if there's none.
+    @inline(__always)
+    mutating func hexInteger() -> Int? {
+        skipSpaces()
+        var q = p
+        var value = 0
+        while q < end {
+            let c = q.pointee
+            let d: Int
+            if c &- 0x30 < 10 { d = Int(c &- 0x30) }
+            else if (c | 0x20) &- 0x61 < 6 { d = Int((c | 0x20) &- 0x61) + 10 }
+            else { break }
+            if value < Int.max >> 5 { value = value << 4 | d }
+            q += 1
+        }
+        guard q > p else { return nil }
+        p = q
+        return value
+    }
+
+    /// Skips spaces, tabs and line ends.
+    @inline(__always)
+    mutating func skipWhitespace() {
+        while p < end, p.pointee <= 0x20 { p += 1 }
+    }
+
     private static let powers: [Double] = (0...22).map { pow(10, Double($0)) }
 
     @inline(__always)

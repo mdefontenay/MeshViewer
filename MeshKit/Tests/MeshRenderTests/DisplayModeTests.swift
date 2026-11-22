@@ -58,8 +58,45 @@ struct DisplayModeTests {
         try offscreen.render(renderer)
         let wire = offscreen.pixels()
         #expect(isBackground(wire, inside))
-        #expect(!isBackground(wire, diagonal))                   // mesh edges include the diagonals
+        #expect(isBackground(wire, diagonal))                    // a quad's diagonal isn't a mesh edge
         #expect(Self.modelPixels(wire) < faces)
+    }
+
+    /// Mesh edges are the file's faces' edges: the same cube drawn from quads shows no diagonals,
+    /// drawn from triangles it does; the quads' real edges are drawn in both.
+    @Test func meshEdgesFollowTheFilesFaces() throws {
+        let context = try #require(RenderContext.shared)
+        let offscreen = try Offscreen(context: context, width: 240, height: 140)
+        func render(triangles: Bool, faces: Bool) throws -> (pixels: [SIMD4<UInt8>], at: (SIMD3<Double>) -> SIMD4<UInt8>) {
+            let model = try TestModels.cubes(1, triangles: triangles)
+            let renderer = MeshRenderer(context: context)
+            renderer.show(try GPUMesh(model: model, context: context))
+            renderer.display = DisplayOptions(faces: faces, meshEdges: true, meshEdgeWidth: 2)
+            try offscreen.render(renderer)
+            let pixels = offscreen.pixels()
+            let cube = model.parts[0].bounds
+            return (pixels, { p in
+                let q = offscreen.pixel(of: cube.min + p, renderer: renderer)
+                return pixels[q.y * offscreen.width + q.x]
+            })
+        }
+        func isBackground(_ c: SIMD4<UInt8>) -> Bool { abs(Int(c[0]) - Int(c[2])) < 25 }
+        let diagonal = SIMD3(0.3, 0.3, 1.0), edge = SIMD3(0.5, 0.0, 1.0), inside = SIMD3(0.3, 0.6, 1.0)
+
+        let quadWire = try render(triangles: false, faces: false)
+        let triangleWire = try render(triangles: true, faces: false)
+        #expect(isBackground(quadWire.at(diagonal)))
+        #expect(!isBackground(triangleWire.at(diagonal)))
+        #expect(!isBackground(quadWire.at(edge)))
+        #expect(isBackground(quadWire.at(inside)))
+        #expect(Self.modelPixels(quadWire.pixels) < Self.modelPixels(triangleWire.pixels))
+
+        // On the faces: the diagonal is as light as the face around it, unless it's a triangle edge.
+        let quadFaces = try render(triangles: false, faces: true)
+        let triangleFaces = try render(triangles: true, faces: true)
+        func brightness(_ c: SIMD4<UInt8>) -> Int { Int(c[0]) + Int(c[1]) + Int(c[2]) }
+        #expect(abs(brightness(quadFaces.at(diagonal)) - brightness(quadFaces.at(inside))) < 30)
+        #expect(brightness(triangleFaces.at(diagonal)) < brightness(triangleFaces.at(inside)) - 60)
     }
 
     @Test func togglingRebuildsNothing() throws {

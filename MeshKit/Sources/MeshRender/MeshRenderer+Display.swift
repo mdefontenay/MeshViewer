@@ -23,6 +23,8 @@ public struct DisplayOptions: Sendable, Equatable {
 
     /// Feature edge width, points.
     public static let featureEdgeWidth = 1.5
+    /// Width of a model's lines (DXF lines, 2D mesh boundaries), points.
+    public static let lineWidth = 1.5
 }
 
 /// A model's feature edges as Metal buffers (wrapping the arrays, no copy).

@@ -50,6 +50,16 @@ public struct Camera: Sendable, Equatable {
         return simd_normalize(simd_quatd(simd_double3x3(columns: (right, up, direction))))
     }
 
+    /// The orientation looking at a plane from the side `normal` points to: Z up on screen
+    /// (+Y up for a plane that faces Z), so a plane facing −Y shows X to the right.
+    static func facing(_ normal: SIMD3<Double>) -> simd_quatd {
+        let direction = simd_normalize(normal)
+        let reference = abs(direction.z) > 0.7 ? SIMD3<Double>(0, 1, 0) : SIMD3(0, 0, 1)
+        let up = simd_normalize(reference - direction * simd_dot(reference, direction))
+        let right = simd_cross(up, direction)
+        return simd_normalize(simd_quatd(simd_double3x3(columns: (right, up, direction))))
+    }
+
     /// Isometric: seen from +X −Y +Z, the three axes equally foreshortened.
     public static let isometricYaw = -Double.pi / 4
     public static let isometricPitch = asin(1 / 3.0.squareRoot())
@@ -146,6 +156,17 @@ public struct Camera: Sendable, Equatable {
     public mutating func rotateLeft() {
         // Turning the camera clockwise around the line of sight turns the picture counterclockwise.
         turn(simd_quatd(angle: -.pi / 2, axis: direction))
+    }
+
+    /// Looks straight at a plane (2D models), in parallel projection, keeping the target and the zoom.
+    public mutating func face(_ normal: SIMD3<Double>) {
+        orientation = Self.facing(normal)
+        projection = .parallel
+    }
+
+    /// Looks from the other side, keeping up where it is (a half turn around the up direction).
+    public mutating func flip() {
+        turn(simd_quatd(angle: .pi, axis: up))
     }
 
     /// Orbits around the target. `dx`, `dy` in points (y up); the model follows the pointer.
@@ -246,20 +267,6 @@ public struct Camera: Sendable, Equatable {
                 SIMD4(0, 0, Float(1 / depth), 0),
                 SIMD4(0, 0, Float(far / depth), 1)
             ))
-        }
-    }
-
-    /// How to move a point toward the eye by `pixels` pixels' worth of distance at its own depth
-    /// (`viewHeight` in pixels): `p += (eye.xyz − p · eye.w) · amount`. In perspective, the eye
-    /// position (w = 1) and a fraction of the distance to it; in parallel, the direction toward
-    /// the eye (w = 0) and a distance. The same on screen at any zoom, unlike a fixed depth offset.
-    public func pullTowardEye(pixels: Double, viewHeight: Double, scene: BoundingBox) -> (eye: SIMD4<Float>, amount: Float) {
-        let height = max(viewHeight, 1)
-        switch projection {
-        case .perspective:
-            return (SIMD4(SIMD3<Float>(eye(scene: scene)), 1), Float(pixels * 2 * tan(fieldOfView / 2) / height))
-        case .parallel:
-            return (SIMD4(SIMD3<Float>(direction), 0), Float(pixels * 2 * halfHeight / height))
         }
     }
 

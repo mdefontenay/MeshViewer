@@ -68,22 +68,39 @@ public struct MeshPart: Sendable, Identifiable, Equatable {
     /// The name from the file (kept even if the part is renamed later, Lessons §1).
     public let name: String
     public let triangleCount: Int
+    /// Faces as the file stores them: a quad or a polygon is one face, drawn as several triangles.
+    public let faceCount: Int
     /// Index into `PartPalette`.
     public let colorIndex: Int
     /// Bounds relative to the model's origin.
     public let bounds: BoundingBox
     /// The assembly it's in (`MeshModel.assemblies`); nil at the top.
     public let assembly: Int?
+    /// Segments drawn as lines (`MeshModel.lines`).
+    public let lineCount: Int
+    /// The file's own color for the part (sRGB 0–1), like a DXF layer's; nil: `PartPalette`.
+    public let fileColor: SIMD3<Float>?
+    /// Hidden when the file opens (a DXF layer that's off or frozen).
+    public let startsHidden: Bool
 
-    public init(id: Int, name: String, triangleCount: Int, colorIndex: Int, bounds: BoundingBox = .empty,
-                assembly: Int? = nil) {
+    public init(id: Int, name: String, triangleCount: Int, faceCount: Int? = nil, colorIndex: Int, bounds: BoundingBox = .empty,
+                assembly: Int? = nil, lineCount: Int = 0, fileColor: SIMD3<Float>? = nil, startsHidden: Bool = false) {
         self.id = id
         self.name = name
         self.triangleCount = triangleCount
+        self.faceCount = faceCount ?? triangleCount
         self.colorIndex = colorIndex
         self.bounds = bounds
         self.assembly = assembly
+        self.lineCount = lineCount
+        self.fileColor = fileColor
+        self.startsHidden = startsHidden
     }
+
+    /// sRGB 0–1: the file's color, else the palette's.
+    public var color: SIMD3<Float> { fileColor ?? PartPalette.color(colorIndex) }
+    /// The same color in linear light, for shading.
+    public var linearColor: SIMD3<Float> { PartPalette.linear(color) }
 }
 
 /// Consecutive triangles of one part. Hiding a part skips its runs when drawing.
@@ -105,7 +122,9 @@ public struct TriangleRun: Sendable, Equatable {
 /// - Render vertices: `vertexNodes[v]` is the node of render vertex `v`, `normals` has 3 Float per
 ///   render vertex. Nodes on sharp edges have one render vertex per smooth side.
 /// - `indices`: 3 render vertices per triangle, all parts in one buffer.
-/// - `triangleParts`: the part of each triangle; `triangleRuns`: the same as runs, in file order.
+/// - `triangleParts`: the part of each triangle in the low 28 bits, and in the top 4 bits its
+///   place in the file's face (`TriangleFlags`: cut edges, same face as the triangle before);
+///   `triangleRuns`: the parts as runs, in file order.
 public final class MeshModel: Sendable {
     public let origin: SIMD3<Double>
     /// Bounds relative to `origin` (so centered on zero).
@@ -123,12 +142,19 @@ public final class MeshModel: Sendable {
     public let cad: CADStructure?
     /// Volume meshes: the cells in the file (not loaded; the boundary is what's drawn). Nil otherwise.
     public let volumeInfo: VolumeMeshInfo?
+    /// Segments drawn as lines (DXF lines, 2D mesh boundaries); nil if there are none.
+    public let lines: ModelLines?
+    /// What the file says beyond its geometry (DXF units, items not drawn); nil if nothing.
+    public let details: FileDetails?
+    /// A CAD drawing (DXF): drawn white on black, without a parts list.
+    public let isDrawing: Bool
 
     public init(origin: SIMD3<Double>, bounds: BoundingBox, positions: SharedArray<Float>,
                 vertexNodes: SharedArray<UInt32>, normals: SharedArray<Float>,
                 indices: SharedArray<UInt32>, triangleParts: SharedArray<UInt32>,
                 triangleRuns: [TriangleRun], parts: [MeshPart], assemblies: [PartAssembly] = [],
-                cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil) {
+                cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil,
+                lines: ModelLines? = nil, details: FileDetails? = nil, isDrawing: Bool = false) {
         self.origin = origin
         self.bounds = bounds
         self.positions = positions
@@ -141,11 +167,17 @@ public final class MeshModel: Sendable {
         self.assemblies = assemblies
         self.cad = cad
         self.volumeInfo = volumeInfo
+        self.lines = lines
+        self.details = details
+        self.isDrawing = isDrawing
     }
 
     public var nodeCount: Int { positions.count / 3 }
     public var renderVertexCount: Int { vertexNodes.count }
     public var triangleCount: Int { indices.count / 3 }
+    /// Faces as the file stores them (a quad is one face); CAD models: their triangles.
+    public var faceCount: Int { parts.reduce(0) { $0 + $1.faceCount } }
+    public var lineCount: Int { lines?.count ?? 0 }
 
     /// Bounds in file coordinates (Double), for display and measurements.
     public var fileBounds: BoundingBox {

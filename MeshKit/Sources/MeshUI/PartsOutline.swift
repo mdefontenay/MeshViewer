@@ -303,7 +303,7 @@ final class PartsOutlineController: NSObject {
         switch node.kind {
         case .part(let id):
             name = parts.name(of: id)
-            cell.showSwatch(PartPalette.color(parts.parts[id].colorIndex))
+            cell.showSwatch(parts.parts[id].color)
         case .assembly:
             name = node.name
             cell.showSymbol("square.3.layers.3d")

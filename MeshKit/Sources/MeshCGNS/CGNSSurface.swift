@@ -10,7 +10,8 @@ import simd
 ///
 /// Triangles: polygons are fanned from their first corner; a triangle with a repeated node, or
 /// flat within the coordinates' own precision (Float32: ~1e-7 of the coordinates' size, Lessons
-/// §2), is dropped: its normal would be noise. Chunks of faces are triangulated in parallel into
+/// §2), is dropped: its normal would be noise. A polygon's kept triangles are flagged
+/// (`TriangleFlags`): the cuts between them aren't drawn as mesh edges, and they count as one face. Chunks of faces are triangulated in parallel into
 /// one local list per part, then copied so each part's triangles are consecutive.
 struct CGNSSurface {
     struct Part {
@@ -94,6 +95,7 @@ struct CGNSSurface {
 
     struct Result {
         let corners: SharedArray<UInt32> // global node numbers, 3 per triangle
+        let flags: SharedArray<UInt8>?   // `TriangleFlags` per triangle; nil if every face is a triangle
         let runs: [PartRun]
         let faceCount: Int
     }
@@ -127,21 +129,18 @@ struct CGNSSurface {
         let partCount = parts.count
 
         // 1. Each chunk triangulates its faces into one local list per part (every node number checked).
-        let local = Parallel.map(chunks.count) { i -> (triangles: [[UInt32]], faces: Int, bad: Int?) in
+        let local = Parallel.map(chunks.count) { i -> (triangles: [TriangleList], faces: Int, bad: Int?) in
             let chunk = chunks[i]
-            var triangles = [[UInt32]](repeating: [], count: partCount)
+            var triangles = [TriangleList](repeating: TriangleList(), count: partCount)
             var faceCount = 0
-            var nodes: [Int] = []
+            var nodes: [Int] = [], kept: [Int] = []
             let base = chunk.nodeBase
             for f in chunk.range {
                 guard let (part, flip) = Self.prepare(chunk, f, nodes: &nodes) else { return (triangles, faceCount, nodes.first) }
-                let before = triangles[part].count
-                Self.fan(nodes, flip, chunk.geometry, tolerance) { a, b, c in
-                    triangles[part].append(base + UInt32(a))
-                    triangles[part].append(base + UInt32(b))
-                    triangles[part].append(base + UInt32(c))
+                Self.fan(nodes, flip, chunk.geometry, tolerance, kept: &kept) { a, b, c, flags in
+                    triangles[part].append(base + UInt32(a), base + UInt32(b), base + UInt32(c), flags: flags)
                 }
-                if triangles[part].count > before { faceCount += 1 }
+                if !kept.isEmpty { faceCount += 1 }
             }
             return (triangles, faceCount, nil)
         }
@@ -158,7 +157,7 @@ struct CGNSSurface {
             runs.append(PartRun(firstTriangle: running, part: p))
             for i in 0..<chunks.count {
                 starts[i * partCount + p] = running
-                running += local[i].triangles[p].count / 3
+                running += local[i].triangles[p].count
             }
         }
         let triangleCount = running
@@ -166,15 +165,23 @@ struct CGNSSurface {
         guard triangleCount * 3 < Int(UInt32.max) - 1 else { throw MeshReadError.tooLarge }
 
         let corners = SharedArray<UInt32>(count: triangleCount * 3)
+        let hasFlags = local.contains { $0.triangles.contains { !$0.flags.isEmpty } }
+        let flags = hasFlags ? SharedArray<UInt8>(count: triangleCount) : nil // zero-filled
         Parallel.forEach(chunks.count) { i in
-            for p in 0..<partCount where !local[i].triangles[p].isEmpty {
-                local[i].triangles[p].withUnsafeBufferPointer { source in
-                    (corners.pointer + starts[i * partCount + p] * 3).update(from: source.baseAddress!, count: source.count)
+            for p in 0..<partCount where local[i].triangles[p].count > 0 {
+                let list = local[i].triangles[p], start = starts[i * partCount + p]
+                list.corners.withUnsafeBufferPointer { source in
+                    (corners.pointer + start * 3).update(from: source.baseAddress!, count: source.count)
+                }
+                if let flags, !list.flags.isEmpty {
+                    list.flags.withUnsafeBufferPointer { source in
+                        (flags.pointer + start).update(from: source.baseAddress!, count: source.count)
+                    }
                 }
             }
         }
         withExtendedLifetime((maskParts, elementParts, nodeMasks, faces)) {}
-        return Result(corners: corners, runs: runs, faceCount: local.reduce(0) { $0 + $1.faces })
+        return Result(corners: corners, flags: flags, runs: runs, faceCount: local.reduce(0) { $0 + $1.faces })
     }
 
     /// One face's corners (zero-based zone node numbers, into `nodes`) and its part and flip.
@@ -203,18 +210,24 @@ struct CGNSSurface {
         return (part, flip)
     }
 
-    /// A face's triangles, fanned from its first corner; repeated nodes and flat triangles are skipped.
+    /// A face's triangles, fanned from its first corner, with their flags; repeated nodes and flat
+    /// triangles are skipped (the kept ones, by fan index, are left in `kept`). The cuts are the
+    /// edges between kept triangles, so a quad with a repeated node is one triangle with three edges.
     @inline(__always)
     private static func fan(_ nodes: [Int], _ flip: Bool, _ geometry: BlockGeometry, _ tolerance: Double,
-                            _ body: (Int, Int, Int) -> Void) {
+                            kept: inout [Int], _ body: (Int, Int, Int, UInt8) -> Void) {
+        kept.removeAll(keepingCapacity: true)
         guard nodes.count >= 3 else { return }
+        let a = nodes[0]
         for k in 1..<(nodes.count - 1) {
-            let a = nodes[0]
-            var b = nodes[k], c = nodes[k + 1]
-            if flip { swap(&b, &c) }
+            let b = nodes[k], c = nodes[k + 1]
             guard a != b, b != c, a != c,
                   !isFlat(geometry.position(a), geometry.position(b), geometry.position(c), tolerance) else { continue }
-            body(a, b, c)
+            kept.append(k)
+        }
+        for (i, k) in kept.enumerated() {
+            let flags = kept.count == 1 ? 0 : TriangleFlags.fan(earlier: i > 0, later: i < kept.count - 1, reversed: flip)
+            flip ? body(a, nodes[k + 1], nodes[k], flags) : body(a, nodes[k], nodes[k + 1], flags)
         }
     }
 

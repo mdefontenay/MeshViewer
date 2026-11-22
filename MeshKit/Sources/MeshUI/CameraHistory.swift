@@ -65,6 +65,7 @@ final class CameraHistory {
         case .projection(.parallel): String(localized: "Parallel")
         case .zoomTo: String(localized: "Zoom To")
         case .rotateLeft: String(localized: "Rotate Camera 90° Left")
+        case .flip: String(localized: "Flip")
         }
     }
 }

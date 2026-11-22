@@ -24,8 +24,12 @@ public enum PartPalette {
 
     /// The same color in linear light, for shading.
     public static func linearColor(_ index: Int) -> SIMD3<Float> {
-        let c = color(index)
-        return SIMD3(linear(c.x), linear(c.y), linear(c.z))
+        linear(color(index))
+    }
+
+    /// An sRGB color in linear light.
+    public static func linear(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3(linear(c.x), linear(c.y), linear(c.z))
     }
 
     private static func linear(_ v: Float) -> Float {

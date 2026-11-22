@@ -34,14 +34,15 @@ final class PartsController {
     /// Called when this records an Undo step, so camera moves stop merging with older ones.
     @ObservationIgnored var onUndoStep: (() -> Void)?
 
-    /// A new file: everything visible, nothing selected, nothing to undo.
+    /// A new file: everything visible but what the file hides (DXF layers off or frozen),
+    /// nothing selected, nothing to undo.
     func load(_ parts: [MeshPart], assemblies: [PartAssembly] = []) {
         let signposter = Diagnostics.interaction
         let state = signposter.beginInterval("Parts catalog")
         self.parts = parts
         catalog = PartCatalog(parts: parts, assemblies: assemblies)
         generation += 1
-        hidden = []
+        hidden = Set(parts.filter(\.startsHidden).map(\.id))
         selection = []
         hiddenFaces = [:]
         signposter.endInterval("Parts catalog", state)

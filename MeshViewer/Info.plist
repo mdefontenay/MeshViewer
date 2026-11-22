@@ -24,12 +24,30 @@
 			</dict>
 		</dict>
 		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.dxf</string>
+			<key>UTTypeDescription</key><string>DXF Drawing</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>dxf</string></array>
+			</dict>
+		</dict>
+		<dict>
 			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.cgns</string>
 			<key>UTTypeDescription</key><string>CGNS Mesh</string>
 			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key><array><string>cgns</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.msh</string>
+			<key>UTTypeDescription</key><string>Fluent or Gmsh Mesh</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>msh</string></array>
 			</dict>
 		</dict>
 	</array>
@@ -84,10 +102,22 @@
 			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.ugrid</string></array>
 		</dict>
 		<dict>
+			<key>CFBundleTypeName</key><string>DXF Drawing</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Default</string>
+			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.dxf</string></array>
+		</dict>
+		<dict>
 			<key>CFBundleTypeName</key><string>CGNS Mesh</string>
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>Default</string>
 			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.cgns</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Fluent or Gmsh Mesh</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Default</string>
+			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.msh</string></array>
 		</dict>
 	</array>
 	<key>MVBetaNumber</key>

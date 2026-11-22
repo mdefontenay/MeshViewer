@@ -92,7 +92,7 @@ final class ViewportMetalView: MTKView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let (dx, dy) = dragDelta(event) else { return }
-        if event.modifierFlags.contains(.shift) {
+        if event.modifierFlags.contains(.shift) || renderer?.viewPlane != nil { // 2D: no orbit, a drag pans
             renderer?.pan(dx: dx, dy: dy)
         } else {
             renderer?.orbit(dx: dx, dy: dy)

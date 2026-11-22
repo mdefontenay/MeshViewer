@@ -6,6 +6,10 @@ public enum MeshFormat: CaseIterable, Sendable {
     case stl, obj, ply
     /// AFLR3 / FUN3D `.ugrid`: a volume mesh of which the boundary faces are drawn.
     case ugrid
+    /// Fluent and Gmsh `.msh` meshes (told apart from the first bytes): the boundary faces are drawn.
+    case msh
+    /// ASCII DXF drawings: faces and meshes as surfaces, lines as lines, one part per layer.
+    case dxf
     /// CGNS (HDF5-based): read by MeshCGNS, not by `MeshFileReader`.
     case cgns
     /// Read by MeshCAD (OpenCASCADE), not by `MeshFileReader`.
@@ -19,7 +23,9 @@ public enum MeshFormat: CaseIterable, Sendable {
         case .ply: UTType("public.polygon-file-format") ?? .data
         case .step: UTType(importedAs: "org.iso.step", conformingTo: .data)
         case .ugrid: UTType(importedAs: "com.mdefontenay.meshviewer.ugrid", conformingTo: .data)
+        case .msh: UTType(importedAs: "com.mdefontenay.meshviewer.msh", conformingTo: .data)
         case .cgns: UTType(importedAs: "com.mdefontenay.meshviewer.cgns", conformingTo: .data)
+        case .dxf: UTType(importedAs: "com.mdefontenay.meshviewer.dxf", conformingTo: .data)
         }
     }
 
@@ -37,14 +43,16 @@ public enum MeshFormat: CaseIterable, Sendable {
         case "ply": self = .ply
         case "step", "stp": self = .step
         case "ugrid": self = .ugrid
+        case "msh": self = .msh
         case "cgns": self = .cgns
+        case "dxf": self = .dxf
         default: return nil
         }
     }
 }
 
 public enum MeshFileReader {
-    /// Reads a triangle file (STL, OBJ, PLY) or the boundary of a UGRID volume mesh into a model; STEP files are read by MeshCAD, CGNS files by MeshCGNS. Runs on the calling thread and uses all cores; call it off the main actor.
+    /// Reads a triangle file (STL, OBJ, PLY), a DXF drawing or the boundary of a UGRID, Fluent or Gmsh volume mesh into a model; STEP files are read by MeshCAD, CGNS files by MeshCGNS. Runs on the calling thread and uses all cores; call it off the main actor.
     /// - Parameters:
     ///   - contentType: the type the system gave the file; the extension is used if nil.
     ///   - name: the document's name, for parts the file doesn't name; the file name if nil.
@@ -63,6 +71,8 @@ public enum MeshFileReader {
         case .obj: return try OBJReader.read(try MappedFile(url: url), defaultName: name)
         case .ply: return try PLYReader.read(try MappedFile(url: url), defaultName: name)
         case .ugrid: return try UGRIDReader.read(url: url) // maps the file itself: no read-ahead of the cells
+        case .msh: return try MSHReader.read(url: url)
+        case .dxf: return try DXFReader.read(try MappedFile(url: url))
         case .step, .cgns: throw MeshReadError.unsupportedFormat
         }
     }

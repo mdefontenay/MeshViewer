@@ -14,6 +14,9 @@ final class WindowModel {
     let partsList = PartsListModel()
     var showsSidebar = true
     var showsInspector = true
+    /// A CAD drawing (DXF): no parts list, so no sidebar.
+    private(set) var isDrawing = false
+    var hasSidebar: Bool { !isDrawing }
 
     /// The document's Undo manager (from the window's environment).
     @ObservationIgnored var undoManager: UndoManager? {
@@ -25,6 +28,7 @@ final class WindowModel {
 
     @ObservationIgnored private weak var loadedMesh: GPUMesh?
     @ObservationIgnored private var featureEdgeTask: Task<Void, Never>?
+    @ObservationIgnored private var planeTask: Task<Void, Never>?
     @ObservationIgnored private var volumeTask: Task<Void, Never>?
 
     init(viewport: ViewportController = ViewportController()) {
@@ -47,13 +51,36 @@ final class WindowModel {
             return
         }
         parts.load(mesh.model.parts, assemblies: mesh.model.assemblies)
+        isDrawing = mesh.model.isDrawing
+        if isDrawing { showsSidebar = false }
+        detectPlane(of: mesh.model)
         undoManager?.removeAllActions()
         // CAD models bring their own: the file's face borders, and exact volumes.
         if let cadFile {
             computeVolumes(mesh.model, cadFile)
-        } else if mesh.model.cad == nil {
+        } else if mesh.model.cad == nil, mesh.model.triangleCount > 0 {
             computeFeatureEdges(mesh.model)
         }
+    }
+
+    /// A flat model switches the window to 2D. An axis-aligned plane is known from the bounds at once,
+    /// before the first image; any other plane takes one pass over the nodes, in the background.
+    private func detectPlane(of model: MeshModel) {
+        planeTask?.cancel()
+        if let normal = ViewPlane.axisAligned(model) {
+            viewport.setPlane(normal)
+        } else if model.cad == nil {
+            planeTask = Task { [weak self] in
+                let normal = await Self.plane(of: model)
+                guard let normal, !Task.isCancelled else { return }
+                self?.viewport.setPlane(normal)
+            }
+        }
+    }
+
+    @concurrent
+    private static func plane(of model: MeshModel) async -> SIMD3<Double>? {
+        Diagnostics.io.withIntervalSignpost("Flat model check") { ViewPlane.detect(model) }
     }
 
     /// Feature edges are computed once per file, in the background, so showing them later is
@@ -103,6 +130,7 @@ final class WindowModel {
     isolated deinit {
         featureEdgeTask?.cancel()
         volumeTask?.cancel()
+        planeTask?.cancel()
     }
 
     var hasModel: Bool { !parts.parts.isEmpty }

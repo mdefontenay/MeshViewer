@@ -29,6 +29,8 @@ public struct FeatureEdges: Sendable {
         let cornerCount = triangleCount * 3
         let index = model.indices.pointer, vertexNode = model.vertexNodes.pointer
         let triangleParts = model.triangleParts.pointer
+        /// The triangle's part, without its flags (`TriangleFlags`).
+        @inline(__always) func partOf(_ triangle: Int) -> UInt32 { triangleParts[triangle] & TriangleFlags.partMask }
         @inline(__always) func node(_ corner: Int) -> UInt32 { vertexNode[Int(index[corner])] }
         @inline(__always) func edgeKey(_ corner: Int) -> (UInt32, UInt32, Bool) {
             let first = corner / 3 * 3
@@ -52,7 +54,7 @@ public struct FeatureEdges: Sendable {
             let row = table.pointer + r * bucketCount
             for c in ranges[r] {
                 let (a, b, _) = edgeKey(c)
-                row[Int(hash(a, b, triangleParts[c / 3]) >> shift)] += 1
+                row[Int(hash(a, b, partOf(c / 3)) >> shift)] += 1
             }
         }
         var starts = [Int](repeating: 0, count: bucketCount + 1)
@@ -71,7 +73,7 @@ public struct FeatureEdges: Sendable {
             let row = table.pointer + r * bucketCount
             for c in ranges[r] {
                 let (a, b, _) = edgeKey(c)
-                let bucket = Int(hash(a, b, triangleParts[c / 3]) >> shift)
+                let bucket = Int(hash(a, b, partOf(c / 3)) >> shift)
                 sorted[Int(row[bucket])] = UInt32(c)
                 row[bucket] += 1
             }
@@ -112,7 +114,7 @@ public struct FeatureEdges: Sendable {
                 for i in starts[bucket]..<starts[bucket + 1] {
                     let c = Int(sorted[i])
                     let (a, b, _) = edgeKey(c)
-                    let part = triangleParts[c / 3]
+                    let part = partOf(c / 3)
                     var s = Int(truncatingIfNeeded: hash(a, b, part) >> 8) & mask
                     while true {
                         if first[s] < 0 {

@@ -86,7 +86,7 @@ public enum CGNSReader {
             BlockCorners(blocks: zones.map(\.geometry), nodeBases: nodeBases, corners: triangles.corners, owners: owners),
             partNames: surface.parts.map(\.name), runs: triangles.runs,
             partAssemblies: surface.parts.map { zoneAssembly[$0.zone] }, assemblies: assemblies,
-            volumeInfo: info)
+            volumeInfo: info, triangleFlags: triangles.flags)
         mark("surface")
 
         let arrays = zones.flatMap { [$0.x, $0.y, $0.z] } + faces.map(\.connectivity)

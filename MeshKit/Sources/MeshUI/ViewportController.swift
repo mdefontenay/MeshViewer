@@ -34,7 +34,21 @@ final class ViewportController {
         applyDisplay()
     }
 
+    /// 2D models (all points in one plane): the camera looks straight at the plane and stays there.
+    /// `planeNormal` is the side it looks from; it's the same for the whole window's life.
+    private(set) var planeNormal: SIMD3<Double>?
+    var is2D: Bool { planeNormal != nil }
+
+    func setPlane(_ normal: SIMD3<Double>?) {
+        planeNormal = normal
+        if normal != nil { isPerspective = false }
+        renderer?.setViewPlane(normal)
+    }
+
+    func flip() { renderer?.flip() }
+
     func setPerspective(_ on: Bool) {
+        guard !is2D else { return }
         isPerspective = on
         renderer?.setProjection(on ? .perspective : .parallel)
     }

@@ -93,15 +93,19 @@ enum TestModels {
     }
 
     /// OBJ with one unit cube per group, side by side along X with a gap.
-    static func cubes(_ count: Int, names: [String]? = nil) throws -> MeshModel {
+    /// - triangles: each side as 2 triangles instead of a quad.
+    static func cubes(_ count: Int, names: [String]? = nil, triangles: Bool = false) throws -> MeshModel {
         var text = ""
         let quads = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7]]
         for i in 0..<count {
             text += "g \(names?[i] ?? "Cube \(i + 1)")\n"
             let x = Double(i) * 2
             for z in [0.0, 1.0] { for (dx, dy) in [(0.0, 0.0), (1, 0), (1, 1), (0, 1)] { text += "v \(x + dx) \(dy) \(z)\n" } }
-            for q in quads { text += "f " + q.map { String(i * 8 + $0 + 1) }.joined(separator: " ") + "\n" }
+            for q in quads {
+                let faces = triangles ? [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] : [q]
+                for f in faces { text += "f " + f.map { String(i * 8 + $0 + 1) }.joined(separator: " ") + "\n" }
+            }
         }
-        return try read("cubes.obj", text)
+        return try read(triangles ? "cube-triangles.obj" : "cubes.obj", text)
     }
 }

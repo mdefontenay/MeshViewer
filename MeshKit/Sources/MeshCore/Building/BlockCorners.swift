@@ -58,10 +58,11 @@ extension SurfaceBuilder {
     /// `build` for `BlockCorners`, compiled here so the generic builder is specialized for it.
     package static func buildBlocks(
         _ source: BlockCorners, partNames: [String], runs: [PartRun],
-        partAssemblies: [Int?], assemblies: [PartAssembly], volumeInfo: VolumeMeshInfo?
+        partAssemblies: [Int?], assemblies: [PartAssembly], volumeInfo: VolumeMeshInfo?,
+        triangleFlags: SharedArray<UInt8>? = nil
     ) throws -> MeshModel {
         try build(source, partNames: partNames, runs: runs, partAssemblies: partAssemblies,
-                  assemblies: assemblies, volumeInfo: volumeInfo)
+                  assemblies: assemblies, volumeInfo: volumeInfo, triangleFlags: triangleFlags)
     }
 }
 

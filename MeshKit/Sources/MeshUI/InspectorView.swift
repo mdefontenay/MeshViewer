@@ -16,6 +16,8 @@ struct InspectorView: View {
 
     @Binding var tab: Tab
     let document: MeshDocument
+    /// A CAD drawing has nothing to analyze: no Analyze tab.
+    var isDrawing = false
     @Namespace private var activePill
 
     var body: some View {
@@ -31,7 +33,7 @@ struct InspectorView: View {
     }
 
     private var tabBar: some View {
-        let tabs = Tab.allCases
+        let tabs = Tab.allCases.filter { !(isDrawing && $0 == .analyze) }
         return HStack(spacing: 0) {
             ForEach(Array(tabs.enumerated()), id: \.element) { index, item in
                 let isSelected = (tab == item)

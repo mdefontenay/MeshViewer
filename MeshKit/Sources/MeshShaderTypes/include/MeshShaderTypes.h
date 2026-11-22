@@ -12,7 +12,7 @@ enum {
     MVBufferVertexNodes = 1,   // uint per render vertex
     MVBufferNormals = 2,       // packed_float3 per render vertex
     MVBufferFrame = 3,         // MVFrameUniforms
-    MVBufferTriangleParts = 4, // uint per triangle
+    MVBufferTriangleParts = 4, // uint per triangle: part, and its flags in the top bits (MVTriangle…)
     MVBufferParts = 5,         // MVPart per part
     MVBufferFirstTriangle = 6, // uint: first triangle of the draw (primitive_id counts per draw)
     MVBufferEdgeNodes = 7,     // uint × 2 per feature edge
@@ -20,6 +20,18 @@ enum {
     MVBufferTriangleFaces = 9, // uint per triangle: its CAD face (CAD models)
     MVBufferPartTransforms = 10, // float4x4 per part: stored positions → model (CAD models)
     MVBufferDrawPart = 11,     // uint: the part a placed draw shows (CAD models)
+};
+
+/// A mesh triangle's part word: the part in the low 28 bits, flags in the top 4 (TriangleFlags in
+/// MeshCore): the edges that are cuts inside the file's face (corners 0–1, 1–2, 2–0), not its edges,
+/// and whether it continues the face of the triangle before it.
+#define MVTrianglePartMask 0x0FFFFFFFu
+#define MVTriangleFlagsShift 28u
+enum {
+    MVTriangleCut01 = 1 << 0,
+    MVTriangleCut12 = 1 << 1,
+    MVTriangleCut20 = 1 << 2,
+    MVTriangleSameFace = 1 << 3,
 };
 
 /// Function constants of the scene pipelines.
@@ -48,9 +60,7 @@ typedef struct {
     simd_float4 edges;       // x: mesh edge half width in pixels (0 = hidden), y: edge darkness 0–1
     simd_float4 lines;       // x: feature edge half width in pixels, y: 1 if faces are drawn,
                              // zw: drawable size in pixels
-    simd_float4 eye;         // perspective: eye position, w = 1; parallel: direction toward the eye, w = 0
-    simd_float4 edgePull;    // x: how far feature edges move toward the eye: a fraction of the
-                             // distance to it (perspective) or a distance (parallel)
+    simd_float4 reserved;
 } MVFrameUniforms;
 
 /// The background gradient, linear RGB.

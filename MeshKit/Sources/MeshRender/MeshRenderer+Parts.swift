@@ -36,9 +36,13 @@ extension MeshRenderer {
         drawNowIfPossible()
     }
 
+    /// Selected items in a CAD drawing (linear RGB): orange, clear on both white and black.
+    static let drawingHighlight = Background.linear(1, 0.6, 0)
+
     func updatePartTable() {
         guard let mesh else {
             drawSpans = []
+            lineSpans = []
             return
         }
         let rows = mesh.parts.contents().bindMemory(to: MVPart.self, capacity: mesh.model.parts.count)
@@ -47,6 +51,10 @@ extension MeshRenderer {
             if !hiddenParts.contains(id) { flags |= UInt32(MVPartFlagVisible) }
             if selectedParts.contains(id) { flags |= UInt32(MVPartFlagSelected) }
             rows[id].flags = flags
+            // A CAD drawing ignores the file's colors: white, and orange when selected.
+            if mesh.model.isDrawing {
+                rows[id].color = SIMD4(selectedParts.contains(id) ? Self.drawingHighlight : SIMD3(repeating: 1), 1)
+            }
         }
         if let cad = mesh.model.cad {
             placedDraws = mesh.model.parts.indices.compactMap { part in
@@ -63,17 +71,21 @@ extension MeshRenderer {
             }
         }
         drawSpans = spans
-        var edgeSpans: [Range<Int>] = []
-        if let edges = featureEdges?.edges {
-            for (part, range) in edges.partRanges.enumerated() where !range.isEmpty && !hiddenParts.contains(part) {
-                if let last = edgeSpans.last, last.upperBound == range.lowerBound {
-                    edgeSpans[edgeSpans.count - 1] = last.lowerBound..<range.upperBound
-                } else {
-                    edgeSpans.append(range)
-                }
+        featureEdgeSpans = visibleSpans(featureEdges?.edges.partRanges ?? [])
+        lineSpans = visibleSpans(mesh.model.lines?.partRanges ?? [])
+    }
+
+    /// The ranges of visible parts (segments by part), neighbors merged.
+    private func visibleSpans(_ partRanges: [Range<Int>]) -> [Range<Int>] {
+        var spans: [Range<Int>] = []
+        for (part, range) in partRanges.enumerated() where !range.isEmpty && !hiddenParts.contains(part) {
+            if let last = spans.last, last.upperBound == range.lowerBound {
+                spans[spans.count - 1] = last.lowerBound..<range.upperBound
+            } else {
+                spans.append(range)
             }
         }
-        featureEdgeSpans = edgeSpans
+        return spans
     }
 
     static func placedDraw(_ part: Int, cad: CADStructure, hiddenFaces: Set<Int>) -> PlacedDraw {

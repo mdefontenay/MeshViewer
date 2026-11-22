@@ -20,6 +20,9 @@ public final class GPUMesh: @unchecked Sendable {
     let triangleFaces: any MTLBuffer
     let partTransforms: (any MTLBuffer)?
     let borderNodes: (any MTLBuffer)?
+    /// Lines (DXF lines, 2D mesh boundaries): 2 nodes and a part per segment; nil without lines.
+    let lineNodes: (any MTLBuffer)?
+    let lineParts: (any MTLBuffer)?
 
     public enum BufferError: Error { case allocationFailed }
 
@@ -50,8 +53,16 @@ public final class GPUMesh: @unchecked Sendable {
             partTransforms = nil
         }
 
+        if let lines = model.lines {
+            lineNodes = try wrap(lines.nodes, "Line nodes")
+            lineParts = try wrap(lines.parts, "Line parts")
+        } else {
+            lineNodes = nil
+            lineParts = nil
+        }
+
         let rows = model.parts.map { part in
-            let c = PartPalette.linearColor(part.colorIndex)
+            let c = part.linearColor
             return MVPart(color: SIMD4(c, 1), flags: UInt32(MVPartFlagVisible), reserved: (0, 0, 0))
         }
         guard let parts = rows.withUnsafeBytes({ bytes in

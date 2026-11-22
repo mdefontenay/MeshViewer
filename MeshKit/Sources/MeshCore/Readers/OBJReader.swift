@@ -12,6 +12,8 @@ enum OBJReader {
     private struct Chunk {
         var vertices: [Double] = []
         var corners: [Int64] = []
+        /// `TriangleFlags` per triangle, once a polygon has been cut (empty before).
+        var flags: [UInt8] = []
         var groups: [(corner: Int, name: String, isObject: Bool)] = []
         var error: TextError?
     }
@@ -56,6 +58,17 @@ enum OBJReader {
         }
         if let bad = badIndices.lazy.compactMap({ $0 }).first {
             throw MeshReadError.vertexIndexOutOfRange(index: bad, vertexCount: vertexCount)
+        }
+        var flags: SharedArray<UInt8>?
+        if chunks.contains(where: { !$0.flags.isEmpty }) {
+            let all = SharedArray<UInt8>(count: cornerCount / 3) // zero-filled
+            Parallel.forEach(chunks.count) { i in
+                chunks[i].flags.withUnsafeBufferPointer { source in
+                    guard let from = source.baseAddress else { return }
+                    (all.pointer + cornerBase[i] / 3).update(from: from, count: source.count)
+                }
+            }
+            flags = all
         }
 
         // Parts: faces before any group belong to a part named after the file. Faces of an
@@ -104,7 +117,7 @@ enum OBJReader {
         var partAssemblies = partObjects.map { $0.flatMap { assemblyOfObject[$0] } }
         for (object, part) in objectParts.enumerated() { partAssemblies[part] = assemblyOfObject[object] }
         return try SurfaceBuilder.build(IndexedCorners(vertices: vertices, corners: corners), partNames: names, runs: runs,
-                                        partAssemblies: partAssemblies, assemblies: assemblies)
+                                        partAssemblies: partAssemblies, assemblies: assemblies, triangleFlags: flags)
     }
 
     private static func parse(_ base: UnsafePointer<UInt8>, _ range: Range<Int>) -> Chunk {
@@ -143,10 +156,17 @@ enum OBJReader {
                     chunk.error = TextError(offset: lineStart - base, message: String(localized: "A face needs at least 3 vertices."))
                     return chunk
                 }
-                for k in 1..<(face.count - 1) { // fan
+                let n = face.count
+                // Flags from the first polygon on (the triangles before it get 0).
+                let flagged = n > 3 || !chunk.flags.isEmpty
+                if n > 3 && chunk.flags.isEmpty { chunk.flags = [UInt8](repeating: 0, count: chunk.corners.count / 3) }
+                for k in 1..<(n - 1) { // fan
                     chunk.corners.append(face[0])
                     chunk.corners.append(face[k])
                     chunk.corners.append(face[k + 1])
+                    if flagged {
+                        chunk.flags.append(n == 3 ? 0 : TriangleFlags.fan(earlier: k > 1, later: k < n - 2))
+                    }
                 }
                 cursor.skipLine()
             } else if keyword.equals("g") || keyword.equals("o") {

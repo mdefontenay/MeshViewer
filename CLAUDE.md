@@ -51,6 +51,16 @@ Read only the DESIGN.md and LESSONS LEARNED.md sections the task needs.
 - If important information is missing, pause and ask. For internal structure that the user
   doesn't see, act on your own initiative when it makes the code clearer or faster.
 
+## Adding a file format
+
+1. Reader in `MeshCore/Readers/` (or its own module if it needs a C library), one subject per file: map the file (`MappedFile`), parse in parallel straight into `SharedArray`s, no String per value; build with `SurfaceBuilder` (or `MSHSurface`/`IndexedCorners`).
+2. Errors: a `MeshReadError` case with a plain sentence ("This Fluent file is a case file, not a mesh").
+3. `MeshFormat` (`MeshFileReader.swift`): a case, its UTType (`com.mdefontenay.meshviewer.<format>` unless the system declares one), the extension, the `read` switch (or `MeshDocument.Reader` for readers outside MeshCore).
+4. `MeshViewer/Info.plist`: `UTImportedTypeDeclarations` entry and a Viewer `CFBundleDocumentTypes` entry, like UGRID.
+5. Volume meshes: pass `VolumeMeshInfo(formatName:…)`; the sidebar line ("X mesh · N nodes · N cells · N boundary faces") follows.
+6. Tests in `MeshKit/Tests/<Module>Tests/`: tiny files written by the test (every variant and bad case), the real files in `TestFiles/` (report a missing one by name), a `.speed` test with a big generated file (`MeshTestSupport`).
+7. Docs: DESIGN.md §5.x, LESSONS LEARNED.md (§2), CHANGELOG.md; measure read time, first image and peak memory in the Release app.
+
 ## Layout
 
 | Path | What |
@@ -73,13 +83,14 @@ Read only the DESIGN.md and LESSONS LEARNED.md sections the task needs.
 Package tests (use xcodebuild, not `swift test`: SwiftPM's command line doesn't compile `.metal` files):
 
 ```sh
-cd MeshKit && xcodebuild test -scheme MeshKit-Package -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/MeshKitDD -quiet
+cd MeshKit && xcodebuild test -scheme MeshKit-Package -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/MeshKitDD -enableCodeCoverage NO -quiet
 ```
 
-Speed pass (the whole suite one test at a time, speed tests included):
+Speed pass (the whole suite one test at a time, speed tests included; never with code coverage,
+which makes parallel code 2–3× slower):
 
 ```sh
-cd MeshKit && TEST_RUNNER_MESHKIT_SPEED=1 xcodebuild test -scheme MeshKit-Package -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/MeshKitDD -parallel-testing-enabled NO
+cd MeshKit && TEST_RUNNER_MESHKIT_SPEED=1 xcodebuild test -scheme MeshKit-Package -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/MeshKitDD -parallel-testing-enabled NO -enableCodeCoverage NO
 ```
 
 App: build with the Xcode `BuildProject` tool.

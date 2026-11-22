@@ -24,6 +24,20 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
     case structuredCGNS
     case invalidCGNS(String)
     case noBoundaryFaces
+    /// `.msh` files (Fluent, Gmsh).
+    case unknownMSH
+    case fluentCaseFile
+    case fluentDataFile
+    case fluentHDF5
+    case invalidFluent(String)
+    case gmshVersion(String)
+    case invalidGmsh(String)
+    /// DXF files.
+    case binaryDXF
+    case dwgFile
+    case invalidDXF(String)
+    /// Nothing drawable; the skipped items as "SPLINE 12, TEXT 3".
+    case emptyDrawing(skipped: String)
 
     public var errorDescription: String? {
         switch self {
@@ -61,6 +75,30 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
             String(localized: "The file isn’t a valid CGNS file: \(detail)")
         case .noBoundaryFaces:
             String(localized: "The file has no boundary faces to show: its zones contain only volume cells.")
+        case .unknownMSH:
+            String(localized: "This .msh file is neither a Fluent mesh nor a Gmsh mesh.")
+        case .fluentCaseFile:
+            String(localized: "This Fluent file is a case file, not a mesh: it has settings but no nodes or faces.")
+        case .fluentDataFile:
+            String(localized: "This Fluent file is a data file (results), not a mesh. Open the mesh or case file it belongs to.")
+        case .fluentHDF5:
+            String(localized: "This Fluent file is in the HDF5 format, which Mesh Viewer can’t read yet. Save the mesh from Fluent in the legacy .msh format, then open it again.")
+        case .invalidFluent(let detail):
+            String(localized: "The file isn’t a valid Fluent mesh: \(detail)")
+        case .gmshVersion(let version):
+            String(localized: "This Gmsh file is in format \(version). Mesh Viewer reads formats 2.2 and 4.1: save it again from Gmsh in one of them.")
+        case .invalidGmsh(let detail):
+            String(localized: "The file isn’t a valid Gmsh mesh: \(detail)")
+        case .binaryDXF:
+            String(localized: "This DXF file is in the binary format, which Mesh Viewer can’t read yet. Save it again as ASCII DXF, then open it again.")
+        case .dwgFile:
+            String(localized: "This file is a DWG drawing, not a DXF file. Save it as ASCII DXF from your CAD app, then open it again.")
+        case .invalidDXF(let detail):
+            String(localized: "The file isn’t a valid DXF file: \(detail)")
+        case .emptyDrawing(let skipped):
+            skipped.isEmpty
+                ? String(localized: "The drawing has nothing Mesh Viewer can show: no faces, meshes or lines.")
+                : String(localized: "The drawing has nothing Mesh Viewer can show: no faces, meshes or lines. Skipped: \(skipped).")
         case .incompleteFile(let expected, let actual):
             String(localized: "The file is incomplete: its header announces \(expected.formatted()) bytes, but the file has \(actual.formatted()).")
         }

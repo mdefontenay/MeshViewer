@@ -32,7 +32,8 @@ struct OBJReaderTests {
         // "bottom" appears twice but is one part; nothing before the first group, so no "cube" part.
         #expect(model.parts.map(\.name) == ["bottom", "sides"])
         #expect(model.parts.map(\.triangleCount) == [4, 8])
-        #expect(model.triangleParts.array == [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0])
+        #expect(model.triangleParts.array.map { $0 & TriangleFlags.partMask } == [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0])
+        #expect(model.parts.map(\.faceCount) == [2, 4]) // quads
         #expect(model.fileBounds == BoundingBox(min: .zero, max: SIMD3(repeating: 1)))
         // Runs: what the renderer draws or skips to hide a part.
         #expect(model.triangleRuns == [TriangleRun(first: 0, count: 2, part: 0), TriangleRun(first: 2, count: 8, part: 1),

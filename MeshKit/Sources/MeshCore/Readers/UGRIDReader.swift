@@ -190,15 +190,19 @@ enum UGRIDReader {
             first += totals[t]
         }
 
-        // 3. Write the corners (zero-based node numbers), checking every node number.
+        // 3. Write the corners (zero-based node numbers), checking every node number; a quad's
+        // two triangles get flags for its diagonal (`TriangleFlags`).
         let corners = SharedArray<UInt32>(count: triangleCount * 3)
+        let flags = layout.quads > 0 ? SharedArray<UInt8>(count: triangleCount) : nil
+        let firstHalf = TriangleFlags.fan(earlier: false, later: true)
+        let secondHalf = TriangleFlags.fan(earlier: true, later: false)
         let nodeCount = layout.nodes
         let triangleNodes = raw + layout.trianglesOffset, quadNodes = raw + layout.quadsOffset
         let badNode = try signposter.withIntervalSignpost("UGRID faces") { () throws -> Int? in
             let startsCopy = starts
             let bad = Parallel.map(ranges.count) { r -> Int? in
                 var next = Array(startsCopy[(r * tagCount)..<((r + 1) * tagCount)])
-                let out = corners.pointer
+                let out = corners.pointer, flag = flags?.pointer
                 @inline(__always) func node(_ p: UnsafeRawPointer, _ k: Int) -> Int {
                     Int(loadInt32(p + k * 4, swap: swap))
                 }
@@ -216,7 +220,9 @@ enum UGRIDReader {
                     var t = next[tag]
                     out[t * 3] = UInt32(a - 1); out[t * 3 + 1] = UInt32(b - 1); out[t * 3 + 2] = UInt32(c - 1)
                     t += 1
-                    if f >= layout.triangles {
+                    if f >= layout.triangles, let flag {
+                        flag[t - 1] = firstHalf
+                        flag[t] = secondHalf
                         out[t * 3] = UInt32(a - 1); out[t * 3 + 1] = UInt32(c - 1); out[t * 3 + 2] = UInt32(d - 1)
                         t += 1
                     }
@@ -234,7 +240,8 @@ enum UGRIDReader {
         return try SurfaceBuilder.build(
             source, partNames: partNames, runs: runs,
             volumeInfo: VolumeMeshInfo(formatName: "UGRID", nodeCount: layout.nodes, cellCount: layout.cellCount,
-                                       boundaryFaceCount: layout.faceCount))
+                                       boundaryFaceCount: layout.faceCount),
+            triangleFlags: flags)
     }
 }
 

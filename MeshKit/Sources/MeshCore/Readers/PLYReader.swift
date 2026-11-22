@@ -100,18 +100,19 @@ enum PLYReader {
         let layout = Layout(vertexElement: vertexElement, xyz: xyz, faceElement: faceElement,
                             indexProperty: indexProperty, vertexCount: header.elements[vertexElement].count)
         let vertices = SharedArray<Double>(count: layout.vertexCount * 3)
-        var corners: [UInt32] = []
-        corners.reserveCapacity(header.elements[faceElement].count * 3)
+        var corners = TriangleList()
+        corners.corners.reserveCapacity(header.elements[faceElement].count * 3)
         switch header.encoding {
         case .ascii:
             try readASCII(file, header, layout, vertices, &corners)
         case .littleEndian, .bigEndian:
             try readBinary(file, header, layout, vertices, &corners)
         }
-        guard !corners.isEmpty else { throw MeshReadError.noTriangles }
+        guard corners.count > 0 else { throw MeshReadError.noTriangles }
         try Task.checkCancellation()
-        return try SurfaceBuilder.build(IndexedCorners(vertices: vertices, corners: SharedArray(corners)),
-                                        partNames: [defaultName], runs: [PartRun(firstTriangle: 0, part: 0)])
+        return try SurfaceBuilder.build(IndexedCorners(vertices: vertices, corners: SharedArray(corners.corners)),
+                                        partNames: [defaultName], runs: [PartRun(firstTriangle: 0, part: 0)],
+                                        triangleFlags: TriangleList.joinedFlags([corners]))
     }
 
     // MARK: - Header
@@ -162,7 +163,7 @@ enum PLYReader {
     // MARK: - ASCII
 
     private static func readASCII(_ file: MappedFile, _ header: Header, _ layout: Layout,
-                                  _ vertices: SharedArray<Double>, _ corners: inout [UInt32]) throws {
+                                  _ vertices: SharedArray<Double>, _ corners: inout TriangleList) throws {
         var cursor = TextCursor(file.base, header.dataStart..<file.count)
         var polygon: [UInt32] = []
         for (e, element) in header.elements.enumerated() {
@@ -209,7 +210,7 @@ enum PLYReader {
     // MARK: - Binary
 
     private static func readBinary(_ file: MappedFile, _ header: Header, _ layout: Layout,
-                                   _ vertices: SharedArray<Double>, _ corners: inout [UInt32]) throws {
+                                   _ vertices: SharedArray<Double>, _ corners: inout TriangleList) throws {
         let swap = header.encoding == .bigEndian
         let base = UnsafeRawPointer(file.base)
         let size = file.count
@@ -278,12 +279,8 @@ enum PLYReader {
 
     /// Splits a polygon into triangles around its first vertex. Faces with fewer than 3 vertices are skipped.
     @inline(__always)
-    private static func appendFan(_ polygon: [UInt32], to corners: inout [UInt32]) {
+    private static func appendFan(_ polygon: [UInt32], to corners: inout TriangleList) {
         guard polygon.count >= 3 else { return }
-        for k in 1..<(polygon.count - 1) {
-            corners.append(polygon[0])
-            corners.append(polygon[k])
-            corners.append(polygon[k + 1])
-        }
+        polygon.withUnsafeBufferPointer { corners.appendFan($0.baseAddress!, $0.count, reversed: false) }
     }
 }
