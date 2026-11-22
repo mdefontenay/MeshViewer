@@ -1,0 +1,176 @@
+import simd
+
+/// An axis-aligned box in Double (file coordinates or model-relative coordinates).
+public struct BoundingBox: Sendable, Equatable {
+    public var min: SIMD3<Double>
+    public var max: SIMD3<Double>
+
+    public init(min: SIMD3<Double>, max: SIMD3<Double>) {
+        self.min = min
+        self.max = max
+    }
+
+    /// The empty box: grows from the first point added.
+    public static let empty = BoundingBox(min: SIMD3(repeating: .infinity), max: SIMD3(repeating: -.infinity))
+
+    public var isEmpty: Bool { any(min .> max) }
+    public var center: SIMD3<Double> { (min + max) / 2 }
+    public var size: SIMD3<Double> { isEmpty ? .zero : max - min }
+    /// Radius of the sphere around the box.
+    public var radius: Double { simd_length(size) / 2 }
+
+    public mutating func formUnion(_ point: SIMD3<Double>) {
+        min = simd_min(min, point)
+        max = simd_max(max, point)
+    }
+
+    public mutating func formUnion(_ other: BoundingBox) {
+        min = simd_min(min, other.min)
+        max = simd_max(max, other.max)
+    }
+}
+
+/// A level of the file's own structure: a STEP assembly, an OBJ object that holds groups.
+/// The parts list shows it as a row with its parts and sub-assemblies inside.
+public struct PartAssembly: Sendable, Equatable {
+    public let name: String
+    /// The assembly it's in; nil at the top.
+    public let parent: Int?
+
+    public init(name: String, parent: Int?) {
+        self.name = name
+        self.parent = parent
+    }
+}
+
+/// What a volume mesh file holds beyond the surface that's drawn, known from its header.
+public struct VolumeMeshInfo: Sendable, Equatable {
+    /// "UGRID" or "CGNS", shown as "UGRID mesh".
+    public let formatName: String
+    /// The file's nodes (all of them, not only the boundary's).
+    public let nodeCount: Int
+    public let cellCount: Int
+    /// Boundary faces as the file stores them (a quad is one face, drawn as two triangles).
+    public let boundaryFaceCount: Int
+
+    public init(formatName: String, nodeCount: Int, cellCount: Int, boundaryFaceCount: Int) {
+        self.formatName = formatName
+        self.nodeCount = nodeCount
+        self.cellCount = cellCount
+        self.boundaryFaceCount = boundaryFaceCount
+    }
+}
+
+/// One part of a model: an STL solid, an OBJ group or object, a whole PLY file.
+public struct MeshPart: Sendable, Identifiable, Equatable {
+    /// Index in the model's part table (and in the GPU part table).
+    public let id: Int
+    /// The name from the file (kept even if the part is renamed later, Lessons §1).
+    public let name: String
+    public let triangleCount: Int
+    /// Index into `PartPalette`.
+    public let colorIndex: Int
+    /// Bounds relative to the model's origin.
+    public let bounds: BoundingBox
+    /// The assembly it's in (`MeshModel.assemblies`); nil at the top.
+    public let assembly: Int?
+
+    public init(id: Int, name: String, triangleCount: Int, colorIndex: Int, bounds: BoundingBox = .empty,
+                assembly: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.triangleCount = triangleCount
+        self.colorIndex = colorIndex
+        self.bounds = bounds
+        self.assembly = assembly
+    }
+}
+
+/// Consecutive triangles of one part. Hiding a part skips its runs when drawing.
+public struct TriangleRun: Sendable, Equatable {
+    public var first: Int
+    public var count: Int
+    public var part: Int
+
+    public init(first: Int, count: Int, part: Int) {
+        self.first = first
+        self.count = count
+        self.part = part
+    }
+}
+
+/// A triangle surface as the GPU draws it (DESIGN.md §2.2–2.4). Immutable once built.
+///
+/// - `positions`: 3 Float per node, relative to `origin` (DESIGN.md §2.3).
+/// - Render vertices: `vertexNodes[v]` is the node of render vertex `v`, `normals` has 3 Float per
+///   render vertex. Nodes on sharp edges have one render vertex per smooth side.
+/// - `indices`: 3 render vertices per triangle, all parts in one buffer.
+/// - `triangleParts`: the part of each triangle; `triangleRuns`: the same as runs, in file order.
+public final class MeshModel: Sendable {
+    public let origin: SIMD3<Double>
+    /// Bounds relative to `origin` (so centered on zero).
+    public let bounds: BoundingBox
+    public let positions: SharedArray<Float>
+    public let vertexNodes: SharedArray<UInt32>
+    public let normals: SharedArray<Float>
+    public let indices: SharedArray<UInt32>
+    public let triangleParts: SharedArray<UInt32>
+    public let triangleRuns: [TriangleRun]
+    public let parts: [MeshPart]
+    /// The file's structure above the parts (STEP assemblies, OBJ objects); empty if flat.
+    public let assemblies: [PartAssembly]
+    /// CAD files: shapes drawn as placed copies, faces and their borders. Nil for meshes.
+    public let cad: CADStructure?
+    /// Volume meshes: the cells in the file (not loaded; the boundary is what's drawn). Nil otherwise.
+    public let volumeInfo: VolumeMeshInfo?
+
+    public init(origin: SIMD3<Double>, bounds: BoundingBox, positions: SharedArray<Float>,
+                vertexNodes: SharedArray<UInt32>, normals: SharedArray<Float>,
+                indices: SharedArray<UInt32>, triangleParts: SharedArray<UInt32>,
+                triangleRuns: [TriangleRun], parts: [MeshPart], assemblies: [PartAssembly] = [],
+                cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil) {
+        self.origin = origin
+        self.bounds = bounds
+        self.positions = positions
+        self.vertexNodes = vertexNodes
+        self.normals = normals
+        self.indices = indices
+        self.triangleParts = triangleParts
+        self.triangleRuns = triangleRuns
+        self.parts = parts
+        self.assemblies = assemblies
+        self.cad = cad
+        self.volumeInfo = volumeInfo
+    }
+
+    public var nodeCount: Int { positions.count / 3 }
+    public var renderVertexCount: Int { vertexNodes.count }
+    public var triangleCount: Int { indices.count / 3 }
+
+    /// Bounds in file coordinates (Double), for display and measurements.
+    public var fileBounds: BoundingBox {
+        BoundingBox(min: bounds.min + origin, max: bounds.max + origin)
+    }
+
+    /// The union of some parts' bounds (relative to the origin).
+    public func bounds(ofParts ids: some Sequence<Int>) -> BoundingBox {
+        var box = BoundingBox.empty
+        for id in ids where parts.indices.contains(id) { box.formUnion(parts[id].bounds) }
+        return box
+    }
+
+    /// Position of a node in file coordinates, in Double. In a CAD model, nodes belong to shapes:
+    /// `part` says which placed copy.
+    public func filePosition(ofNode node: Int, inPart part: Int = 0) -> SIMD3<Double> {
+        let p = positions.pointer + node * 3
+        let local = SIMD3(Double(p[0]), Double(p[1]), Double(p[2]))
+        guard let cad else { return origin + local }
+        let placed = cad.partTransforms[part] * SIMD4(local, 1)
+        return origin + SIMD3(placed.x, placed.y, placed.z)
+    }
+
+    /// Triangles drawn: for a CAD model, each copy of a shape counts.
+    public var drawnTriangleCount: Int {
+        cad == nil ? triangleCount : parts.reduce(0) { $0 + $1.triangleCount }
+    }
+}

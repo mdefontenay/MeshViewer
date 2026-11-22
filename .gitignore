@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# Xcode per-user state and build output
+xcuserdata/
+DerivedData/
+build/
+*.xcresult
+*.xcscmblueprint
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved.bak
+
+# Vendored C/C++ build products (rebuilt by scripts, see DESIGN.md §7)
+Vendor/build/
+Vendor/*.xcframework/
+Vendor/OpenCASCADE-headers/
+
+# Instruments traces and large test meshes
+*.trace
+TestData/Large/
+TestFiles/
