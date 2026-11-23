@@ -23,7 +23,7 @@ struct PartsSidebar: View {
         VStack(spacing: 0) {
             PartsSearchBar(list: model.partsList)
                 .padding(.horizontal, 12)
-                .padding(.top, 4)
+                .padding(.top, 6)
                 .padding(.bottom, 6)
                 .disabled(!model.hasModel)
 
@@ -38,6 +38,8 @@ struct PartsSidebar: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 4)
             .disabled(!model.hasModel)
+            
+            Divider().padding(.horizontal, 12)
 
             PartsOutline(model: model)
 
@@ -58,7 +60,7 @@ struct PartsSidebar: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 8)
             }
         }

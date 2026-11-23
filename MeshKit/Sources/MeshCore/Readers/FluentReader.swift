@@ -3,7 +3,7 @@ import Foundation
 /// Fluent mesh files (legacy `.msh`, ASCII or binary sections): the boundary faces, one part per
 /// face zone, named from the zone definitions (DESIGN.md §5.6). Boundary faces are those with one
 /// cell (the other cell number is 0); interior zones are skipped without being parsed. Cells are
-/// counted from the cell zones' headers, never read.
+/// counted from the cell zones' headers; 3D cells are rebuilt from the faces on first use (`FluentCells`).
 enum FluentReader {
     static func read(_ file: MappedFile) throws -> MeshModel {
         let start = ContinuousClock.now
@@ -44,9 +44,13 @@ enum FluentReader {
             MSHPart(name: scan.zoneNames[zone] ?? String(localized: "Zone \(zone)"), pieces: pieces[zone] ?? [])
         }
         let cells = scan.zoneCells > 0 ? scan.zoneCells : scan.declaredCells
-        let model = try MSHSurface.build(
+        var model = try MSHSurface.build(
             nodes: nodes, parts: parts,
             volumeInfo: VolumeMeshInfo(formatName: "Fluent", nodeCount: nodeTotal, cellCount: cells, boundaryFaceCount: boundaryFaces))
+        if cellTotal > 0 {
+            // The cells are rebuilt from every face on first use (`FluentCells`).
+            model = model.withVolumeCells { origin in try Self.cells(file, scan, origin: origin) }
+        }
         let ms = { (from: ContinuousClock.Instant) in (ContinuousClock.now - from) / .milliseconds(1) }
         Diagnostics.log.info("Read Fluent mesh: \(nodeTotal) nodes, \(cells) cells, \(boundaryFaces) boundary faces in \(parts.count) zones, \(scan.interiorFaces) interior faces skipped; \(ms(start)) ms (sections \((scanned - start) / .milliseconds(1)) ms)")
         return model

@@ -19,6 +19,9 @@ public struct MeshDocumentScene: Scene {
             EditCommands()
             QuitCommands()
         }
+        Settings {
+            SettingsView()
+        }
     }
 }
 
@@ -42,6 +45,7 @@ struct DocumentWindow: View {
                 ZStack(alignment: .top) {
                     ViewportView(model: model, mesh: document.loaded?.mesh, openStart: document.loaded?.openStart,
                                  keepsPartStates: document.loaded?.isRemesh ?? false,
+                                 backgroundStyle: ViewerPreferences.shared.background,
                                  insets: visibleInsets(top: proxy.safeAreaInsets.top))
                         .ignoresSafeArea()
 
@@ -66,9 +70,10 @@ struct DocumentWindow: View {
             model.load(document.loaded?.mesh, isRemesh: document.loaded?.isRemesh ?? false,
                        cadFile: document.loaded?.cadFile)
         }
-        .onExitCommand { model.parts.deselectAll() }
-        .onChange(of: ViewerPreferences.shared.meshEdgeWidth, initial: true) { model.viewport.apply(.shared) }
-        .onChange(of: ViewerPreferences.shared.hidesMeshEdgesWhileMoving) { model.viewport.apply(.shared) }
+        .onExitCommand { model.deselectAll() }
+        .onChange(of: ViewerPreferences.shared.rendering, initial: true) { _, settings in
+            model.viewport.apply(settings)
+        }
         .task(id: document.loaded.map { ObjectIdentifier($0.mesh) }) { await PartsBenchmark.runIfRequested(model) }
         .alert(
             "“\(document.displayName)” can’t be opened.",
@@ -106,7 +111,7 @@ struct DocumentWindow: View {
                 Spacer(minLength: 0)
                 if model.showsInspector {
                     GlassPanel(width: $inspectorWidth, edge: .trailing, docked: true) {
-                        InspectorView(tab: $inspectorTab, document: document, isDrawing: model.isDrawing)
+                        InspectorView(tab: $inspectorTab, document: document, model: model, isDrawing: model.isDrawing)
                             .padding(.top, 52)
                     }
                     .ignoresSafeArea(.container, edges: .top)
@@ -161,6 +166,9 @@ struct DocumentWindow: View {
                         Label("Perspective", systemImage: "perspective")
                     }
                     .help("Perspective (⌘5)")
+                    if document.loaded?.cadFile != nil {
+                        MeshingControlButton(document: document)
+                    }
                 }
                 .disabled(!model.hasModel)
             }
@@ -170,7 +178,7 @@ struct DocumentWindow: View {
             Group {
                 Toggle(isOn: Binding(get: { model.viewport.showsMeshEdges },
                                      set: { model.viewport.setMeshEdges($0) })) {
-                    Label("Mesh Edges", systemImage: "square.grid.3x3")
+                    Label("Mesh Edges", systemImage: "square.split.diagonal")
                 }
                 .help("Mesh Edges (⌥⌘2)")
                 Toggle(isOn: Binding(get: { model.viewport.showsFeatureEdges },
@@ -185,6 +193,11 @@ struct DocumentWindow: View {
                 .help("Faces (⌥⌘1)")
             }
             .disabled(!model.hasModel)
+        }
+        ToolbarSpacer(.fixed)
+        ToolbarItem {
+            SelectionModeMenu(model: model)
+                .disabled(!model.hasModel)
         }
         ToolbarSpacer(.fixed)
         ToolbarItem(placement: .primaryAction) {

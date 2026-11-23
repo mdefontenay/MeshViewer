@@ -5,7 +5,6 @@ import SwiftUI
 /// View menu: panels, camera, what to show.
 struct ViewCommands: Commands {
     @FocusedValue(\.window) private var window
-    private var preferences: ViewerPreferences { ViewerPreferences.shared }
 
     var body: some Commands {
         CommandGroup(before: .sidebar) {
@@ -59,25 +58,17 @@ struct ViewCommands: Commands {
                     get: { window?.viewport.showsFeatureEdges ?? false },
                     set: { window?.viewport.setFeatureEdges($0) }))
                     .keyboardShortcut("3", modifiers: [.option, .command])
-                Menu("Mesh Edges") {
-                    Toggle("Show Mesh Edges", isOn: Binding(
-                        get: { window?.viewport.showsMeshEdges ?? false },
-                        set: { window?.viewport.setMeshEdges($0) }))
-                        .keyboardShortcut("2", modifiers: [.option, .command])
-                    Divider()
-                    Picker("Line Width", selection: Binding(
-                        get: { preferences.meshEdgeWidth },
-                        set: { preferences.meshEdgeWidth = $0 })) {
-                        ForEach(MeshEdgeWidth.allCases) { width in
-                            Text(width.title).tag(width)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    Divider()
-                    Toggle("Hide While Moving", isOn: Binding(
-                        get: { preferences.hidesMeshEdgesWhileMoving },
-                        set: { preferences.hidesMeshEdgesWhileMoving = $0 }))
-                }
+                // Line width and hiding while moving: Settings ▸ Appearance.
+                Toggle("Mesh Edges", isOn: Binding(
+                    get: { window?.viewport.showsMeshEdges ?? false },
+                    set: { window?.viewport.setMeshEdges($0) }))
+                    .keyboardShortcut("2", modifiers: [.option, .command])
+                Divider()
+                Toggle("Section Plane", isOn: Binding(
+                    get: { window?.section.isOn ?? false },
+                    set: { window?.section.setOn($0) }))
+                    .keyboardShortcut("k")
+                    .disabled(window?.section.isAvailable != true)
             }
             .disabled(window?.hasModel != true)
             Divider()
@@ -86,7 +77,7 @@ struct ViewCommands: Commands {
 }
 
 /// Edit menu: the clipboard group with a Select All that selects parts (unless a text field has
-/// the focus), then the part commands.
+/// the focus), the selection tool's modes, then the part commands.
 struct EditCommands: Commands {
     @FocusedValue(\.window) private var window
 
@@ -107,9 +98,10 @@ struct EditCommands: Commands {
                 }
             }
             .keyboardShortcut("a")
-            Button("Deselect All") { window?.parts.deselectAll() }
+            Button("Deselect All") { window?.deselectAll() }
                 .keyboardShortcut("a", modifiers: [.shift, .command])
-                .disabled(window?.parts.selection.isEmpty ?? true)
+                .disabled(!(window?.hasSelection ?? false))
+            SelectionModeCommands(window: window)
             Divider()
             Button("Hide Selection") { window?.hideSelection() }
                 .disabled(window?.parts.selection.isEmpty ?? true)

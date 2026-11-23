@@ -203,7 +203,7 @@ enum CGNSFaces {
     /// Where each polygon's nodes start and how many there are. CGNS 4: ElementStartOffset
     /// (checked: starts at 0, rises, ends at the connectivity's length). CGNS 3: each face is its
     /// node count followed by its nodes.
-    private static func polygonOffsets(_ section: CGNSSection, _ connectivity: StoredArray,
+    static func polygonOffsets(_ section: CGNSSection, _ connectivity: StoredArray,
                                        offsets: StoredArray?) throws -> (starts: [Int], sizes: [Int]) {
         let count = section.count
         let invalid = MeshReadError.invalidCGNS(String(localized: "the NGON section “\(section.name)” has invalid face offsets."))

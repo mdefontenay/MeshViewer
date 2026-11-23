@@ -76,7 +76,7 @@ optimization to measure, not a requirement.
 | Triangle indices | `UInt32 × 3` | Into render vertices; all parts in one buffer |
 | Triangle → part | `UInt32` | Part table index in the low 28 bits (meshes; CAD parts drawn one by one); `TriangleFlags` in the top 4 (below) |
 | Triangle → CAD face | `UInt32` | CAD only; a face's triangles are consecutive |
-| Volume cells | CSR: `types: UInt8`, `offsets: UInt32`, `nodes: UInt32` | Mixed and polyhedral (faces-of-cell CSR) |
+| Volume cells | `VolumeCells`: every file node (`Float32 × 3`), CSR `types: UInt8`, `offsets: UInt32`, `nodes: UInt32`; polyhedra: faces-of-cell CSR | Read on first use (§5.8); file order, the numbering of node and cell fields |
 | Boundary faces | Triangles + `face → cell` `UInt32` | Extracted at load; what's drawn for volume meshes |
 | Part table | `MVPart { color, flags }` (32 B) | Visible, selected; a change writes 32 bytes |
 | Triangle runs | `[TriangleRun]` (first, count, part) | File order; hidden parts' runs skipped when drawing |
@@ -144,7 +144,9 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
 ### 2.6 Selections and lifetime
 
 - **Parts today**: `Set<Int>` of hidden and selected parts in `PartsController` (MeshUI), copied by
-  the renderer into the part table's flags (enough for thousands of parts, §9). Later, one **bit
+  the renderer into the part table's flags (enough for thousands of parts, §9). **Elements**
+  (selection tool, §8.5): a short list of `MeshElement`s in `SelectionController`, drawn as
+  highlights. Later, for big selections (and exports), one **bit
   set per element kind** (nodes, edges, triangles, cells, CAD faces): `UInt32` words in a
   `SharedArray`, read by the GPU; picking writes bits, Undo stores the changed words, exports turn
   them into sorted index lists.
@@ -158,24 +160,25 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
 | --- | --- | --- |
 | Surfaces, edges, points | GPU | Meshes: one draw per run of visible parts. CAD: one per part (its transform), split around hidden faces |
 | Contour colors; field min/max, magnitude, log | GPU | `t` in vertex shader, 1D texture in fragment shader; compute reductions |
-| Section cut, volume cells | GPU | Kernel per cell: classify nodes against the plane, emit polygons (lookup tables per cell type) into an append buffer, **indirect draw**, no readback |
-| Section cut, CAD | GPU while dragging; OpenCASCADE exact curve on release (CPU) | Lessons §7 |
-| Picking (part, CAD face) | GPU | Surface pass writes (part id + 1, face + 1) to a memoryless MSAA `RG32Uint` attachment; a tile shader copies one sample per pixel to a texture (with a "selected" bit); a pick blits 1 pixel (Lessons §4) |
+| Section cut, volume cells | GPU | Only when the plane moves: clusters of 64 cells (Morton order) culled by their boxes, then a threadgroup per crossed cluster cuts its cells (edge tables per type, polyhedra by their faces) into convex polygons appended as fans, **indirect dispatch and draw**, no readback (§8.6) |
+| Section, surfaces and CAD | GPU | Hidden side clipped by the rasterizer (`clip_distance`, every scene pass); fill: stencil parity counted by the surface pass itself (every layer, in front or hidden, flips its part's bit), then the plane where a bit is odd, colored from the tile. OpenCASCADE's exact section curve: not done (Lessons §7) |
+| Picking (selection tool, §8.5) | GPU + a few pixels on the CPU | Surface pass writes (part id + 1, item) to a memoryless MSAA `RG32Uint` attachment; item: meshes the triangle + 1, CAD the face + 1, feature edges / CAD borders / lines their segment + 1 with a kind bit (`MVPick…`). A tile shader copies one sample per pixel to a texture (with a "selected" bit); a pick blits the pixels within the mode's tolerance (≤ 41 × 41) and the CPU looks only at what they show (Lessons §4, §6) |
+| Highlights (hovered, selected elements) | GPU | Same pass, after the scene: triangle lists tinted, segments as thick screen-space quads, nodes as dots; depth read not written, pick image untouched (`Highlight.metal`) |
 | Selection outline | GPU | Full-screen pass over the id texture, scissored to the selection's screen bounds |
-| Picking nodes/edges in 2D | GPU | Project vertices, nearest within 7/10 pt (Lessons §6) |
 | Picking volume cells | CPU | BVH over cells, query just behind the surface hit |
 | Cell quality, gradients | GPU (quality: CPU in Double if high-precision, §2.3) | Kernel per cell (gradients Green–Gauss); result is a new field |
 | Parsing, boundary extraction, BVH, feature edges, CAD tessellation and exact areas/volumes (OpenCASCADE), measurements, CFD maths, inflation layers | CPU | Parallel where large (§5, §7); Double for precise maths |
-| Feature edges drawing | GPU | One instanced batch, a 4-vertex screen-space strip per edge (1.5 pt), at its own depth; faces are drawn with a slope-scaled depth bias (pushed back by their own depth change across ~3 px), so edges win on their faces and lose to anything in front (Lessons §4). CAD: one batch per part, its visible borders |
+| Feature edges drawing | GPU | One instanced batch, a 4-vertex screen-space strip per edge (1 pt by default, thinner as the model gets small on screen), at its own depth; faces are drawn with a slope-scaled depth bias (pushed back by their own depth change across the drawn lines' width), so edges win on their faces and mostly lose to anything in front; zoomed out, a few still show through thin parts (Lessons §4). CAD: one batch per part, its visible borders |
 | Faces off | GPU | Mesh edges only: surface triangles with a fragment shader that `discard`s all but edge pixels (only in that mode). Feature edges only: the edge batch alone |
 | Screenshots | GPU off-screen, same renderer | Vector SVG: CPU projection + painter's sort (Lessons §4) |
 
 - **On demand**: `setNeedsDisplay` on a state change; several changes in one event give one frame;
   animations request the next frame only after the current is presented. Idle = 0 % CPU and GPU.
-- Depth: Float32 **reverse-Z**, near/far from scene bounds every frame (Lessons §5), 4× MSAA;
+- Depth: Float32 **reverse-Z**, near/far from scene bounds every frame (Lessons §5), 4× MSAA
+  (or none, from Settings: a second pipeline set, built only when first used, `RenderContext.pipelines(sampleCount:)`);
   uniforms in three rotating buffers with a semaphore.
 - Mesh edges come from barycentric coordinates in the surface shader (no geometry, no depth
-  fighting, free when hidden); hidden while the camera moves, back 0.3 s later (Lessons §4).
+  fighting, free when hidden); hidden while the camera moves if Settings say so, back 0.3 s later (§8.4).
   They are the file's face edges: a triangle's cut edges (`TriangleFlags`, §2) are pushed out of
   reach, so quads and polygons show no diagonals or fans. Faces-off mode discards far pixels
   before it reads the flags.
@@ -208,7 +211,7 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
   parallel by a locale-free number parser (not `strtod`/`Scanner`) into per-chunk arrays, then one
   parallel memcpy into the final array.
 - **HDF5 (CGNS)** and **OpenCASCADE (STEP)** open by path (the `DocumentReader` gets the URL).
-- **Show something early**: bounds, then the boundary surface; volume cells, fields and feature
+- **Show something early**: bounds, then the boundary surface; volume cells (on first use, §5.8), fields and feature
   edges follow while the window is usable.
 - **Faces cut into triangles keep their shape** (§2, Lessons §2): every reader that cuts a quad or
   polygon (UGRID, CGNS, Fluent, Gmsh surface and outer faces, 2D Fluent cells, DXF, OBJ, PLY) flags
@@ -276,7 +279,8 @@ Steps 1 and 2 of 3 done. Step 3: assembly tree, colors and materials, IGES and B
   bounds from placed nodes. All in `MeshModel.cad` (`CADStructure`); `drawnTriangleCount` counts every copy.
 - **Meshing Control**: five levels, deflection relative to the model's diagonal (same in any unit):
   Very Coarse 0.4 % / 40°, Coarse 0.2 % / 28°, Medium 0.1 % / 20° (default), Fine 0.04 % / 12°,
-  Very Fine 0.015 % / 6°. Remembered per file path (`ViewerSettings`, `MeshingLevels`; Medium not stored).
+  Very Fine 0.015 % / 6°. A level chosen in the inspector is remembered per file path
+  (`ViewerSettings`, `MeshingLevels`) and wins over the default level in Settings (§8.4).
 - Progress: translating 0–60 % (parsing has none of its own: half of that), meshing 60–95 %.
   Errors: `invalidCADFile`, `noShapes`, `meshingFailed`; every C entry point catches OpenCASCADE's exceptions.
 - Log line "Read STEP … (level): parts, shapes, faces, triangles drawn (stored), border segments;
@@ -284,27 +288,30 @@ Steps 1 and 2 of 3 done. Step 3: assembly tree, colors and materials, IGES and B
 
 ### 5.4 UGRID (AFLR3 / FUN3D volume meshes)
 
-Step 1 of 3 of the CFD mesh files (then HDF5, CGNS). Volume cells come with the Section tool.
+Step 1 of 3 of the CFD mesh files (then HDF5, CGNS). Volume cells are read on first use (§5.8).
 
 - `UGRIDReader` (MeshCore): 7 Int32 counts (nodes, triangles, quads, tets, pyramids, prisms, hexes),
   nodes, triangles, quads, one tag per boundary face, then the cells. Byte order and precision come
   from the extension (`.lb8`, `.b8`, `.lb4`, `.b4`); a plain `.ugrid` tries the four and takes the
   one whose computed size equals the file's (`MeshFormat.ugrid`, type `com.mdefontenay.meshviewer.ugrid` imported in Info.plist).
 - The file is mapped **without read-ahead** (`MappedFile(readAhead: false)`); only the start of the
-  file (nodes and faces) is prefetched. The cells are never touched: their count comes from the header
+  file (nodes and faces) is prefetched. Opening never touches the cells: their count comes from the header
   (`MeshModel.volumeInfo`, shown under the sidebar as "UGRID mesh · N cells"). A file that ends
   inside the cells is still reported as incomplete.
+- **Cells** (`UGRIDCells`, on first use): four fixed-type blocks (tetrahedra, pyramids, prisms,
+  hexahedra) copied in parallel from the same mapping. Pyramids are reordered from the AFLR3 order
+  (base 1-2-5-4, apex 3rd) to the CGNS one (`pyramidOrder`); one zone, named after the file.
 - Three parallel passes over the boundary faces: tag range → triangles per tag per chunk (a quad is
   two triangles) → each chunk writes its corners at its place, so each tag's triangles are
   consecutive (one part per tag, in tag order). Node numbers are checked in the last pass.
   `UGRIDCorners` gives `SurfaceBuilder` positions straight from the mapped coordinates (no Double copy).
 - Names: `<base>.mapbc` beside the file (`wing.lb8.ugrid` → `wing.mapbc`, then `wing.lb8.mapbc`):
   "tag type name" lines; a boundary without a name, or no file, is "Boundary <tag>".
-- Not yet: the C/F-variant files (`.r8`, `.c`…), 64-bit integer files, the cells themselves.
+- Not yet: the C/F-variant files (`.r8`, `.c`…), 64-bit integer files. No real file with pyramids was at hand.
 
 ### 5.5 CGNS (HDF5)
 
-Step 3 of 3 of the CFD mesh files. Volume cells come with the Section tool.
+Step 3 of 3 of the CFD mesh files. Volume cells are read on first use (§5.8).
 
 - `CGNSReader.read(url)` (MeshCGNS, on MeshCore + MeshHDF5); type `com.mdefontenay.meshviewer.cgns`
   (`.cgns`), imported in Info.plist with a Viewer document type. The tree is walked through
@@ -341,6 +348,13 @@ Step 3 of 3 of the CFD mesh files. Volume cells come with the Section tool.
   read 27–37 ms, first image 171–213 ms after the open. `onera_m6_full.cgns` (416 MB, 3.6 M nodes,
   10 M cells in one MIXED section, 167 K boundary faces): read 27–35 ms, first image 169–275 ms;
   app peak 152 MB (135–140 MB with a one-triangle file). Log line per file and per section scanned.
+- **Cells** (`CGNSCells`, on first use, through the HDF5 file and mapping kept open): the 3D
+  zones one after the other, sections in file order: fixed 3D types (corners of higher orders),
+  the 3D elements of MIXED sections (ElementStartOffset if it agrees, else one walk with typed
+  loads), NFACE_n polyhedra on the zone's NGON_n faces (a negative face number sets
+  `PolyhedronFaces.reversed`). Sections are cut into chunks: a parallel pass counts, a second
+  writes. A loader exists only if a 3D zone has a cell section or a MIXED section with more
+  elements than faces (`CGNSCells.present`): `onera_m6.cgns`, a surface whose base says 3D, has none.
 - Not yet: structured zones, ADF, links to other files (not handled or tested: HDF5 may follow
   them by itself), polar/cylindrical coordinates, rind and element ranges with gaps, boundary
   extraction from volume cells.
@@ -349,7 +363,7 @@ Step 3 of 3 of the CFD mesh files. Volume cells come with the Section tool.
 
 One extension, two formats: `MSHReader` (MeshCore) tells them apart from the first bytes ("(" Fluent,
 "$" Gmsh; HDF5 Fluent files get a message). Type `com.mdefontenay.meshviewer.msh`, imported in
-Info.plist with a Viewer document type. Boundary surfaces only; volume cells come with the Section tool.
+Info.plist with a Viewer document type. Boundary surfaces at open; volume cells on first use (§5.8).
 Both build `MSHPart`s (triangle pieces per part) → `MSHSurface.build` → `IndexedCorners` → `SurfaceBuilder`.
 
 - **Fluent** (`FluentSections`, `FluentReader`): one sequential scan of the S-expression sections
@@ -374,6 +388,17 @@ Both build `MSHPart`s (triangle pieces per part) → `MSHSurface.build` → `Ind
   faces used by one volume cell: 64-bit hash of sorted corners, counting sort into ≤ 1 K buckets
   (count, scatter, in parallel), per-bucket open-addressing table in cache; parts per volume
   physical group. Orientation from Gmsh's corner order (outward).
+- **Fluent cells** (`FluentCells`, 3D only, on first use): Fluent has no cell connectivity, only
+  faces with their two cells. Every face section is parsed again (parent faces 0x1f left out) into
+  records `n, nodes, c0, c1`; faces are gathered per cell (count, then scatter: two sequential
+  passes); each cell is rebuilt in parallel from its faces: 4 triangles → tetrahedron, a quad and
+  4 triangles → pyramid, 2 triangles and 3 quads → prism, 6 quads → hexahedron (base face turned
+  to point inward, each base corner's top corner is its neighbor off the base in a side face);
+  anything else (polyhedra, cells with split faces) stays a polyhedron on the file's faces.
+  Cell zones from the cell sections' ranges. 2D files have no volume cells (their cells are drawn).
+- **Gmsh cells** (on first use): the sections are walked again with surfaces skipped and every
+  volume element kept, cells by type (tetrahedra, pyramids, prisms, hexahedra; element tags not
+  kept yet), one zone per volume physical group (or volume without one).
 - Errors: case file without mesh, data file, HDF5 Fluent, other Gmsh versions (named), missing
   nodes, unknown element types, line numbers for text.
 - Measured (3.0b1, M2, Release app, warm): `blunt_cone.msh` (2D Fluent, 30 K cells, 120 K triangles):
@@ -426,6 +451,45 @@ Both build `MSHPart`s (triangle pieces per part) → `MSHSurface.build` → `Ind
 - Measured (3.0b1, M2, test build): `coupler.dxf` (430 lines, 57 items skipped) 1 ms; generated
   198 MB file (1 M 3DFACE quads, 2 K lines, 1 K inserts → 2 M triangles) 1.36–1.43 s, peak 784 MB.
 - Not yet: re-cutting curves when zooming, entity colors, 3DSOLID/ACIS, text, hatches, dimensions.
+
+### 5.8 Volume cells (read on first use)
+
+Opening a volume mesh reads only its boundary; the cells wait until something asks for them (the
+Section tool will), so opening stays as fast and light as before (§9).
+
+- `MeshModel.volumeCells` (`VolumeCellLoader`, MeshCore): set by the UGRID, CGNS, Fluent (3D) and
+  Gmsh readers with a closure that knows where the cells are (the mapped file, Fluent's section
+  scan, the HDF5 file); nil for surfaces and 2D meshes. `cells()` reads once (a second caller waits
+  for the first), on the calling thread with all cores; `load()` is the `@concurrent` version.
+  Errors aren't kept: a later call tries again.
+- `VolumeCells`: **every node of the file** as `Float32 × 3` relative to the model's origin (not only
+  the boundary's), and the cells in CSR: `types` (`CellType`: tetrahedron, pyramid, prism,
+  hexahedron, polyhedron), `offsets`, `nodes`: corners in the CGNS order for fixed types (higher
+  orders: corners only), face numbers into `PolyhedronFaces` for polyhedra (top bit: the face's
+  normal points into the cell). `zoneNames` and `runs` (`CellRun`) give each cell's zone.
+- **Fields later**: nodes and cells keep the file's order (zones one after the other), so a node
+  field indexes `positions` and a cell field indexes `types` directly; no array is added for them.
+  Gmsh cells are grouped by type: its element data (by element tag) will need the tags kept.
+- `VolumeCellBuilder.finish` (all formats): checks every node and face number, then each cell's
+  signed volume in parallel; a type stored mostly inside out is turned over (Lessons §2), and
+  remaining inverted cells are logged. Readers write each block in parallel straight from the
+  mapped file into the final arrays (`fixedLayout` computes offsets for fixed-type blocks).
+- **A late read of a mapped file**: `MappedFile` keeps its descriptor; before reading cells, a
+  file written to since it was opened (size or date changed) gives `fileChanged` instead of a
+  crash (SIGBUS on a page past a new end). A file replaced by a save keeps the old mapping.
+- Measured (3.0b1, M2, Debug test build with optimized MeshCore/MeshCGNS, one process each; open
+  is the warm second open, memory is the footprint after it; first read cold / with the file cached):
+
+| File | Open | Memory after open | First read of the cells | Cell arrays | Peak during the read |
+| --- | --- | --- | --- | --- | --- |
+| `fin.lb8.ugrid` (1.37 M cells) | 2 ms (12 before) | 29 MB | 29 / 10 ms | 34 MB | 64 MB |
+| UGRID 10 M hexahedra (generated) | 39 ms (38 before) | 45 MB | 615 / 203 ms | 495 MB | 541 MB |
+| `onera_m6_full.cgns` (10 M cells) | 15–18 ms (16 before) | 38 MB (38 before) | 403 / 156 ms | 299 MB | 418 MB |
+| Gmsh 6 M tetrahedra (generated) | 131–154 ms (140 before) | 42 MB (41 before) | 41 / 43 ms | 138 MB | 472 MB (the open's) |
+| Fluent 1 M hexahedra (generated) | 8–10 ms | 35 MB | 193 / 131 ms | 49 MB | 318 MB |
+
+- Not yet: Gmsh element tags, Fluent hanging nodes (parent faces, face tree), cells of 2D files,
+  memory of the Fluent read (~250 MB per million hexahedra while it runs: the face records).
 
 ## 6. Quick Look extensions
 
@@ -501,8 +565,8 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
    ├─ glass band under the toolbar                 Liquid Glass, over the 3D view
    └─ HStack of GlassPanels (Liquid Glass)         docked, full height, resizable
       ├─ PartsSidebar                              search, options, Show/Hide All, PartsOutline, totals
-      └─ InspectorView                             tabs; View: Meshing Control (CAD)
-.toolbar { … }   one full-width bar, as in Numbers       Settings { … }   later
+      └─ InspectorView                             tabs; View: Selection (§8.5), Section (§8.6); Meshing Control moved to the toolbar (CAD)
+.toolbar { … }   one full-width bar, as in Numbers       Settings { SettingsView }  (§8.4)
 .commands { ViewCommands, EditCommands, QuitCommands }
 ```
 
@@ -548,7 +612,7 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
 - **Free rotation** (as Onshape/SolidWorks): quaternion orientation; a drag turns the model about
   the screen axis perpendicular to it by 0.008 rad/pt (every orientation reachable, dragging back
   undoes exactly). Drag orbits, Shift-drag or right-drag pans. `Camera.OrbitStyle.turntable` (about
-  +Z, stops at the poles) is ready for a later setting (`MeshRenderer.orbitStyle`).
+  +Z, stops at the poles) is the other choice in Settings ▸ Camera (`MeshRenderer.orbitStyle`).
 - Standard views (⌘1–4) upright with Z up. **Rotate Camera 90° Left** (⌘L, toolbar): a quarter turn
   counterclockwise about the line of sight (also in 2D, where it turns the picture in the plane).
 - **Zoom** = `halfHeight` at the target for both projections, so parallel ↔ perspective (⌘5) keeps
@@ -557,8 +621,8 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   (perspective: dolly along its ray). Trackpad scroll `exp(0.004 × points)`, pinch
   `exp(magnification)`, wheel ×1.2 per notch eased by a display link (time constant 70 ms) that
   stops when reached. Wheel forward or fingers up zooms **out** by default
-  (`ViewerSettings.scrollZoomDirection`, one setting for trackpad and wheel; Settings will offer the
-  other way), whatever the system's scroll direction. Clamped to 1e-5…1000 model diagonals. The
+  (`ViewerPreferences.scrollZoomDirection`, one setting for trackpad and wheel, Settings ▸ Camera),
+  whatever the system's scroll direction. Clamped to 1e-5…1000 model diagonals. The
   anchor may later be the surface point under the pointer (the part-id pass could carry depth).
 - **Fit** (⌘0) fits visible parts' box corners from the current direction (Lessons §5).
   **Isometric, X, Y, Z** (⌘1–4) turn and fit; X, Y, Z look from the + side, again from the −; from
@@ -575,8 +639,9 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   (the renderer swaps the background and writes the part table colors, orange when selected), no
   sidebar (toolbar button and menu item hidden), the units/skipped line as the window subtitle,
   no Analyze tab; a flat DXF has neither Flip nor XYZ buttons.
-- Continuous moves hide mesh edges until 0.3 s after the last (if Hide While Moving is on, unless
-  they're the only thing drawn); discrete changes don't.
+- Continuous moves (drag, pinch, trackpad scroll, wheel) hide the edges Settings say to hide
+  until the camera has been still for 0.3 s and no drag or pinch is in progress; one task waits
+  for that, edges come back in one frame (§8.4). Discrete changes don't hide anything.
 - **Undo** (`CameraHistory`): the renderer reports each change with the camera before it. Orbit, pan
   and zoom merge with the previous same-kind step until a 0.8 s pause, never splitting a drag or
   pinch (Lessons §9); Fit, views, projection, Zoom To are their own steps ("Undo Orbit", "Undo X View", "Undo Zoom To Wing").
@@ -603,7 +668,7 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   to draw (CAD: per part, its shape's triangles minus hidden faces, and its borders minus those with
   no shown face beside them), and draws at once, not at the next display pass (Lessons §9).
   Geometry is never touched.
-- **Meshing Control** (inspector, View tab, CAD files): five-step slider (Coarse … Fine), level in
+- **Meshing Control** (toolbar button next to Perspective, popover, CAD files): five-step slider (Coarse … Fine), level in
   the title, triangle count under it. A new level meshes in the background
   (`MeshDocument.setMeshingLevel`; a newer request cancels the older) with a progress bar in its
   place; the window keeps the old mesh, camera, hidden and selected parts, hidden faces and Undo steps (`isRemesh`).
@@ -615,10 +680,165 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   (`ViewportController`); each change is saved, the next window starts the same way. At least one
   stays on: hiding faces with no edges shown turns feature edges on; turning off the last edges
   shown brings the faces back.
-- **View ▸ Mesh Edges**: Show Mesh Edges, line width (Thin 0.5 pt, Medium 1 pt, Thick 2 pt), Hide
-  While Moving (on by default); these two are app-wide (`ViewerPreferences`, observable) and update every window.
 - The renderer gets one `DisplayOptions` value, assigned at once (Lessons §4); a change alters only
   uniforms and which passes run, draws at once, rebuilds nothing.
+
+### 8.4 Settings
+
+`Settings { SettingsView() }` in `MeshDocumentScene` (⌘, from the app menu): toolbar tabs, each a
+grouped form sized to its content with **Restore Defaults** (disabled when nothing differs).
+
+| Tab | Settings (default) |
+| --- | --- |
+| General (`gearshape`) | New windows: Projection (Parallel), Show Faces / Mesh Edges / Feature Edges (Faces). STEP files: Meshing level (Medium); the level chosen for a file wins. The toolbar's Perspective, Faces and edge buttons and Meshing Control write these too: Settings always shows what the next window or file gets |
+| Camera (`rotate.3d`) | Rotation: Free or Turntable (Free). Scroll up to: Zoom out or Zoom in (Zoom out) |
+| Appearance (`paintbrush`) | Background: Automatic, Light, Dark. Anti-aliasing (on, 4×). Feature edge width (1 pt) and mesh edge width (0.5 pt), 0.25–3 pt. While the camera moves, hide feature edges / mesh edges: Automatically, Always, Never (Automatically) |
+
+- `ViewerPreferences.shared` (`@Observable`, MeshUI) holds them; each property writes its
+  `UserDefaults` key in `didSet` (through `ViewerSettings.store`, so tests use their own suite).
+  Nothing is read per frame or per event except the scroll direction (a stored property).
+- Every window applies them live: `DocumentWindow` watches one `Equatable` value
+  (`ViewerPreferences.rendering`: widths, hiding, orbit style, sample count) and hands it to
+  `ViewportController.apply`, one `display` assignment, so one frame; the background goes through
+  `ViewportView` to `ViewportMetalView.updateColors`. Projection, what to show and meshing level
+  apply to new windows and files only; the window's own controls change them (last choice wins,
+  as for Faces and edges since 3.0b1; 2D windows, always parallel, leave Projection alone).
+- **Edge widths** are maxima: below `DisplayOptions.fullWidthModelSize` (500 pt, the visible
+  parts' diagonal on screen, cached on part changes) lines thin out in proportion, never under one
+  pixel (`DisplayOptions.edgeHalfWidth`). Thinner lines also push the faces back less (§3), so
+  fewer edges show through thin parts zoomed out. Edges on faces are dark: mesh edges 75 %, feature
+  edges 92 % darker than the face.
+- **Hiding while moving** (`EdgeHiding`): Automatically hides mesh edges from 1 M drawn triangles
+  and feature edges from 300 k drawn edges (`DisplayOptions.autoHide…`, measured in
+  `FramePerformanceTests.autoHideThresholds`, Lessons §4). Never everything: with faces off, the
+  feature edges (or mesh edges) stay. `MeshRenderer.edgesShown(moving:)` decides; the end of a move
+  redraws only if it hid something.
+- **Anti-aliasing off** sets the view's `sampleCount` to 1; the encoder takes the pipelines for the
+  pass's sample count, the part-id attachment follows. Nothing is rebuilt.
+- View ▸ Mesh Edges is now a plain toggle (⌥⌘2); its old width and Hide While Moving items are in Settings.
+
+### 8.5 Selection tool
+
+Toolbar pull-down (`cursorarrow`, `SelectionModeMenu`) and Edit ▸ Selection Mode (⌃⌘1–8), a check
+on the mode: **Part, Cell — Feature Face, Feature Edge, Feature Node — Mesh Face, Mesh Edge,
+Mesh Node** (`SelectionMode`, MeshCore). Offered per file (`SelectionMode.available`): meshes all;
+STEP Part and the three Feature modes (it has only display triangles); DXF Part, and Feature Edge
+and Node if it has lines.
+
+| Mode | Mesh | STEP | DXF |
+| --- | --- | --- | --- |
+| Cell | The file's face (triangle, quad, polygon): its consecutive triangles (`TriangleFlags`). Volume meshes: the boundary face; on the Section tool's cut, the volume cell (§8.6) | — | — |
+| Feature Face | A region of a part bounded by feature edges (`FeatureTopology`) | The file's face, in that part's copy | — |
+| Feature Edge | A chain of feature segments between feature nodes | The file's edge: consecutive border segments between the same two faces | A line: consecutive segments joining end to start |
+| Feature Node | Where chains end, meet (3+) or turn > 25° | An edge's ends (vertices) | A line's ends |
+| Mesh Face / Edge / Node | A drawn triangle; a cell's edge (no cuts inside quads); a node | — | — |
+
+- **Picking** (`MeshRenderer+Selection`, `ElementPicker`): faces read the pixel under the pointer
+  (nearest surface pixel within 2 pt); edges and nodes the nearest one on screen within 10 / 7 pt
+  among the triangles, faces and segments in the copied patch. Feature modes need, once per file,
+  in the background when first chosen: meshes `FeatureTopology` (after the feature edges; triangle →
+  face + face → triangles, chains, a node bit set, a hash of segments; 8 B per triangle + ~20 per
+  segment), STEP `CADBorderIndex` (borders by face); Cell numbers a `CellIndex` (4 B per 64 triangles).
+- **Hover** highlights what a click would select (one pick in flight, the latest position next; not
+  while the camera moves; not observed by SwiftUI). Part mode: the part drawn lighter (`MVPartFlagHovered`).
+- **Selecting**: click, ⇧/⌘-click adds or removes, click on nothing or Esc clears, each change an
+  Undo step ("Undo Select Cell"); changing mode clears the elements (Undo brings both back).
+  Part mode is the sidebar's selection; choosing another mode deselects the parts, selecting parts
+  (sidebar, Select All) returns to Part mode (none stays none). The default is no mode; choosing the active mode again turns it off (`SelectionController.mode` is nil).
+- **Highlights**: the accent color, faces tinted 45 % (hover 25 %), edges 3 pt, nodes 9 pt dots
+  with a white ring. A feature face draws straight from the topology's triangle list (no copy).
+- **Inspector** (View tab, `SelectionInspector`): one item — part, its number (cells, faces, edges
+  within their part; triangles and nodes in the model, all 1-based), type and nodes (cells), area,
+  length, center or X / Y / Z, in file coordinates (Double, `ElementDetails`, measured in the
+  background); several — count, total area or length, two nodes their distance and ΔX, ΔY, ΔZ.
+
+### 8.6 Section tool
+
+The inspector's View tab, **Section** group (`SectionInspector`, `SectionController`, per window):
+an on/off switch (also View ▸ Section Plane, ⌘K), X / Y / Z (the plane across that axis through
+the model's middle; the same axis again keeps it), the **pencil** (exact control: shows editable
+**Origin** and **Normal**, X Y Z each, in file coordinates, at any orientation; the normal is made
+unit on entry, zero refused; each edit one Undo step; the origin stays on the plane when it moves),
+**Flip** (the other side hidden), a Position slider in file coordinates, **Fill Cut**
+(every model, on), **Show Plane** (on). The side the normal points to is always hidden. Every change
+is one Undo step ("Undo Move Section"); a drag, one step. Not offered on flat models and drawings.
+The inspector's tab content scrolls: taller than the window, it made the panels taller than the
+window, and SwiftUI moved the whole layout (sidebar, 3D view) down (Lessons §9).
+
+- **The plane** (`SectionPlane`, MeshCore): unit normal toward the hidden side and an offset,
+  model-relative. Drawn as a square as wide as the model's diagonal, at a fixed depth inside the
+  depth range (its corners reach beyond the model's sphere, where the near and far planes cut
+  them, Lessons §7): a faint accent tint only where nothing is drawn (`backgroundOnly` depth
+  state), stronger under the pointer, then a thin border over everything; never picked. **Dragging its border**
+  (8 pt) moves it along its normal (the drag's part along the normal's image; facing the camera,
+  up and down); **⌥-drag** tilts it about the axis of the plane across the drag (0.008 rad/pt, as
+  the orbit), through the square's center. A click on the border is a normal click.
+- **Clipping**: `MVFrameUniforms.clipPlane`, a `clip_distance` in every scene vertex shader
+  (faces, feature edges, lines, highlights): free, nothing rebuilt; hidden and selected parts work
+  as before.
+- **Volume meshes** (cells, §5.8): turning Section on the first time reads the cells, sorts them
+  by Morton code into clusters of 64 with boxes (`CellClusters`, parallel radix sort; 12 B per
+  cell, 24 B per cluster) and wraps everything for the GPU (`SectionCutter`, no copy), in the
+  background ("Reading the volume cells…"). Each plane change encodes four kernels before the
+  frame (`Section.metal`): reset; clusters crossed → list and indirect dispatch; cut (convex
+  polygon from the crossed edges, corners sorted by angle; polyhedra from their faces' edges, up
+  to 16 corners); clamp the draw. The plane is nudged 1e-6 of the model's size off the nodes
+  (Lessons §7). The cut is drawn flat, lit from both sides, in a light neutral color, with the
+  **cells' edges always shown** (fan diagonals flagged like `TriangleFlags`). Orbiting only draws
+  it again. The output starts at 8 × cells^(2/3) triangles and doubles when a cut doesn't fit
+  (read in the command buffer's completion, never per frame). For volume meshes **Fill Cut** is
+  the cut cells (off: only clipped). The cut belongs to the volume, not to the boundary parts: hiding a part
+  doesn't hide the cut.
+- **Everything else** (STEP, STL, OBJ, PLY, DXF surfaces, surface-only CFD files): **Fill Cut**
+  fills the cut wherever there is material, by **stencil parity**, whatever the triangles'
+  orientation. The depth format has a stencil (`depth32Float_stencil8`); while the fill is on,
+  the surface pass's depth-stencil state flips the part's stencil bit on depth pass *and* fail,
+  so every layer on a sample's ray counts, hidden ones too, at no extra pass. An odd bit means
+  the plane point on that ray is inside material (closed, hollow, nested, any orientation);
+  holes and cavities stay even (clipped layers aren't drawn, so they don't count). Then the
+  plane's square is drawn (depth clamped, not clipped) **once per bit** with visible parts, where
+  that bit is odd (`sectionFillBit`), at its own depth, flat, in the color of **the part cut**:
+  among that bit's visible parts (`FillParts`: box, a little wider for rounding, and its volume
+  per part; made by the first fill after parts are shown or hidden or the bits change, never
+  while Section is off), the one whose box holds the plane point; the part
+  right behind (read from the tile: `[[color(1)]]`, usually the cut part's own far wall) if it's
+  one of them, else the smallest box; the part behind only when no box holds the point or the bit
+  has over 128 parts (`fillPartLimit`). Coloring every pixel by the surface behind showed the
+  shapes behind the cut, which looked like faces left in front of the plane (Lessons §7). The
+  part table gives the color, so selected and hovered tints follow; hidden parts aren't drawn,
+  so they don't count. It's picked as that part with no element.
+  **Outline**: with feature edges shown, a full-screen pass after the scene (`section_outline_fragment`,
+  scissored to the model, sharing the selection outline's pass) reads the pick image and draws,
+  centered on each border of a part's fill (against another part's fill, a surface or the
+  background), a line in the part's feature edge color (darkened by the feature edge darkness,
+  selected and hovered tints) and width (the feature edge half width of that frame, so Auto
+  hiding while moving applies). Fill pixels with ≤ 3 same-part neighbours are stray (gaps in a
+  tessellation) and get none. CFD files (one neutral fill, no part) have no outline.
+  **Bits per part** (`FillGroups`, `MeshRenderer.setFillGroups`): closed parts
+  (meshes: `FeatureEdges.closedParts`; STEP: solids, those with a volume) get bits 1–7, parts with
+  overlapping boxes different bits (greedy, biggest first), so two parts overlapping (the nose
+  cone's threaded rod in its coupler) don't cancel; open parts share bit 0, since only together
+  do they enclose something (a CFD domain's boundaries, an OBJ's groups). Until the closedness is
+  known, every part uses bit 0. CFD files fill in the cut's neutral color with no part (their
+  "material" is the fluid; its body is a hole); the others in each part's color. Surfaces are
+  drawn grouped by bit while the fill is on (8 lists, `fillSpans`).
+- **Selection**: the cut writes part 0 and `MVPickSectionBit | cell + 1` to the pick image; Cell
+  mode picks `MeshElement.volumeCell`, highlighted by its cut polygon (CPU, `SectionCut`, made
+  again when the plane moves); the inspector shows its number, zone, type, nodes or faces,
+  volume and center (`SectionCut.volume`). Other modes ignore the cut.
+- Measured (3.0b1, M2, Debug test build with optimized MeshCore, 2560 × 1664, 4× MSAA, GPU time per
+  frame, median while dragging / worst; CPU encode 0.04–0.05 ms): Gmsh 6 M tetrahedra 2.9 / 5.7 ms
+  (148 K cut triangles); UGRID 10 M hexahedra 2.5 / 4.1 ms (172 K); `onera_m6_full.cgns` 1.1 /
+  5.3 ms; STL 10 M triangles with the fill 9.9 ms (11.1–12.6 ms without Section, whole model drawn; 13.3 ms with the
+  earlier back-face caps; 16.1–16.6 ms with the parity in a second pass); `nose_cone_avbay.step`
+  (289 parts) cut along its avionics bay, feature edges on: 1.9–2.0 ms with the fill and its outline
+  (1.9 ms with the earlier fill colored from behind and no outline; 1.2–1.3 ms without Fill Cut). First use: 174 ms
+  (6 M tetrahedra: cells 48, clusters 125), 722 ms (10 M hexahedra, cells cold 479), 780 ms (ONERA
+  M6 full: cells 457, clusters 321); pipelines built once per app, in the background (volume
+  meshes: with the cells; other models: when a file that can be cut is loaded, since their fill
+  is drawn in the very first frame).
+- Not yet: OpenCASCADE's exact section curves on release, fill color per CFD zone, cut colored by
+  part or zone, several planes, Measure/Analyze on the cut.
 
 ## 9. Speed targets
 
@@ -631,6 +851,8 @@ ms after the open started" (`/usr/bin/log stream --predicate 'subsystem == "Mesh
 | --- | --- |
 | Launch to first window frame | < 400 ms cold, < 200 ms warm — **145–186 ms** warm to "finished launching" (Debug), OpenCASCADE 3–4 ms (was 16–19); + 0.28 s once after each install (was 0.57) |
 | Open: STEP | No target — **measured** `nose_cone_avbay.step` (16.5 MB, 289 parts, 273 shapes, 5793 faces, 170 k triangles drawn, 156 k stored): 3.12–3.17 s (translate 2.0, mesh 1.05, model 0.04; before step 2: 3.08–3.14 s); `onera_m6.step`: 36 ms warm, 88 ms first (before step 2: 35 / 105 ms) |
+| Section: dragging the plane | Smooth (< 16.7 ms GPU) on the biggest meshes, no CPU work per frame — **measured** 6 M tetrahedra 2.9 ms, 10 M hexahedra 2.5 ms, ONERA M6 full 1.1 ms (median), CPU 0.05 ms (§8.6) |
+| First read of volume cells | Off the main thread, once per file; opening unchanged — **measured** 10 M cells: CGNS 403 ms cold / 156 ms cached, UGRID 615 / 203 ms; 1 M Fluent hexahedra 193 / 131 ms (§5.8) |
 | STEP level change | Background, with progress — nose cone, no translation: Very Coarse 0.49 s (78 k triangles), Coarse 0.71 s (110 k), Medium 1.07 s (170 k), Fine 3.0 s (377 k), Very Fine 12.9 s (1.24 M); ~2 of 8 cores busy (Lessons §3) |
 | Hide Face | Next frame (< 8 ms) — **measured** off-screen, nose cone, 2560 × 1664: 4.7 ms (CPU encode 0.29 ms for 289 parts, GPU 3.5 ms); two boxes 0.3 ms |
 | Open: first image | < 300 ms for 1 M triangles — **136–181 ms** (binary STL) |
@@ -645,7 +867,8 @@ ms after the open started" (`/usr/bin/log stream --predicate 'subsystem == "Mesh
 | Section plane drag, 5 M cells | Every frame at 120 Hz |
 | Toggle faces / edges, line width | Next frame, nothing rebuilt — **0.00 ms** CPU. Frame of the new mode, 1 M sliver triangles, 500 k feature edges, full size: faces 15.2 ms, + mesh edges 15.3, + feature edges 19.2, faces off with feature edges 4.7, faces off with mesh edges 18.3 (`togglingFacesAndEdges`) |
 | Feature edges, 1 M triangles | < 300 ms, not blocking — **46–50 ms** in the app (500 k edges), after the first image (169–198 ms); 125–157 ms in the test build |
-| Pick under the cursor | < 2 ms — **0.15–0.20 ms** median, 0.83 worst |
+| Pick under the cursor | < 2 ms — part **0.17 ms** median (before the selection tool: 0.18). Selection tool, 10 M-triangle torus, 2560 × 1664 @2x, test build: part 0.15, cell 0.27, mesh face 0.25, feature face 0.25, feature node 0.79, feature edge 1.38, mesh node 1.54, mesh edge 4.46 ms (`PickPerformanceTests`); highlight update ≤ 0.7 ms, then one frame |
+| Feature topology (first Feature mode) | Background — **2.3 s** for 10 M triangles with 5 M feature edges (test build; 5.4 s with hash sets) |
 | Memory | ≤ 1.5 × the size of the data drawn |
 | Finder thumbnail | < 1 s for files up to 100 MB |
 
@@ -667,7 +890,7 @@ Developer ID signed, notarized, released on GitHub (not the App Store). Notariza
 ## 11. Decisions
 
 - `MeshUI` created with the first view. Floating glass panels and a full-width toolbar instead of `NavigationSplitView` (§8).
-- Scroll forward zooms out by default, one setting to reverse (§8.1). Free rotation by default; turntable later in Settings (§8.1).
+- Scroll forward zooms out by default, free rotation by default; both in Settings ▸ Camera (§8.4).
 - CAD parts drawn one by one with their transform (shapes stored once), not instanced: simpler, 289
   parts encode in 0.3 ms; revisit for assemblies with thousands of copies (3.0b1).
 - Triangle files: nodes welded by exact position, 30° smoothing angle (§5.1).

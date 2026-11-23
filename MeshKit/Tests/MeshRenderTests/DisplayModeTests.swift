@@ -112,15 +112,75 @@ struct DisplayModeTests {
         #expect(renderer.featureEdges?.nodes.contents() == edges) // the same buffer, never recomputed
     }
 
-    @Test func meshEdgesHideWhileMovingUnlessThatHidesEverything() throws {
+    /// Anti-aliasing off (Settings): the single-sample pipelines draw the same model and picking works.
+    @Test func withoutAntialiasingTheModelIsDrawnAndPicked() async throws {
+        let (renderer, multisampled, model) = try Self.setUp()
+        let context = try #require(RenderContext.shared)
+        let single = try Offscreen(context: context, width: 240, height: 140, sampleCount: 1)
+        renderer.display = DisplayOptions(meshEdges: true, featureEdges: true)
+        try multisampled.render(renderer)
+        try single.render(renderer)
+        let (a, b) = (Self.modelPixels(multisampled.pixels()), Self.modelPixels(single.pixels()))
+        #expect(b > 0 && abs(a - b) < a / 10)
+        let center = single.pixel(of: model.parts[1].bounds.center, renderer: renderer)
+        #expect(await single.pick(renderer, x: center.x, y: center.y) == 1)
+    }
+
+    /// Mesh edges, feature edges drawn.
+    static func shown(_ renderer: MeshRenderer, moving: Bool) -> [Bool] {
+        let shown = renderer.edgesShown(moving: moving)
+        return [shown.mesh, shown.feature]
+    }
+
+    @Test func edgesHideWhileMovingUnlessThatHidesEverything() throws {
         let (renderer, _, _) = try Self.setUp()
-        renderer.display = DisplayOptions(meshEdges: true)
-        renderer.isMoving = true
+        renderer.display = DisplayOptions(meshEdges: true, featureEdges: true,
+                                          meshEdgesWhileMoving: .always, featureEdgesWhileMoving: .always)
+        #expect(Self.shown(renderer, moving: true) == [false, false])
+        #expect(Self.shown(renderer, moving: false) == [true, true])
+        renderer.display.meshEdgesWhileMoving = .never
+        #expect(Self.shown(renderer, moving: true) == [true, false])
+        // Faces off: the edges are all there is, so the feature edges stay.
+        renderer.display = DisplayOptions(faces: false, meshEdges: true, featureEdges: true,
+                                          meshEdgesWhileMoving: .always, featureEdgesWhileMoving: .always)
+        #expect(Self.shown(renderer, moving: true) == [false, true])
+        renderer.display = DisplayOptions(faces: false, meshEdges: true, meshEdgesWhileMoving: .always)
+        #expect(Self.shown(renderer, moving: true) == [true, false])
+    }
+
+    /// Auto hides edges only from the measured sizes on; a small model keeps them while moving.
+    @Test func autoHidesEdgesOnlyOnLargeModels() throws {
+        let (renderer, _, _) = try Self.setUp()
+        renderer.display = DisplayOptions(meshEdges: true, featureEdges: true)
+        #expect(Self.shown(renderer, moving: true) == [true, true]) // a few cubes
+        renderer.drawnTriangles = DisplayOptions.autoHideMeshEdgeTriangles
+        renderer.drawnFeatureEdges = DisplayOptions.autoHideFeatureEdges
+        #expect(Self.shown(renderer, moving: true) == [false, false])
+        renderer.updatePartTable() // back to the real counts
+        #expect(Self.shown(renderer, moving: true) == [true, true])
+    }
+
+    /// Edges come back one `edgesDelay` after the last move, not while a drag or pinch holds still.
+    @Test func edgesComeBackAfterTheCameraStops() async throws {
+        let (renderer, _, _) = try Self.setUp()
+        renderer.display = DisplayOptions(meshEdges: true, meshEdgesWhileMoving: .always)
+        renderer.beginGesture()
+        renderer.zoom(by: 1.1, atViewPoint: .zero)
         #expect(!renderer.meshEdgesVisible)
-        renderer.display.hidesMeshEdgesWhileMoving = false
+        try await Task.sleep(for: MeshRenderer.edgesDelay * 2)
+        #expect(!renderer.meshEdgesVisible) // fingers still on the trackpad
+        renderer.endGesture()
+        try await Task.sleep(for: MeshRenderer.edgesDelay / 2)
+        #expect(!renderer.meshEdgesVisible)
+        try await Task.sleep(for: MeshRenderer.edgesDelay * 2)
         #expect(renderer.meshEdgesVisible)
-        renderer.display = DisplayOptions(faces: false, meshEdges: true) // nothing else to show
-        #expect(renderer.meshEdgesVisible)
-        renderer.isMoving = false
+        // Scrolling (no gesture): many events, one wait after the last.
+        for _ in 0..<5 {
+            renderer.zoom(by: 1.01, atViewPoint: .zero)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(!renderer.meshEdgesVisible)
+        try await Task.sleep(for: MeshRenderer.edgesDelay * 2)
+        #expect(renderer.meshEdgesVisible && renderer.motionTask == nil)
     }
 }

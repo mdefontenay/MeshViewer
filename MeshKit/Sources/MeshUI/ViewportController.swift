@@ -9,24 +9,34 @@ import SwiftUI
 final class ViewportController {
     @ObservationIgnored let renderer: MeshRenderer?
     @ObservationIgnored let history = CameraHistory()
+    /// Settings ▸ General: what new windows start with, written on every change here.
+    @ObservationIgnored private let preferences: ViewerPreferences
 
     /// Perspective or parallel (the default). Follows Undo and Redo.
     private(set) var isPerspective = false
 
     /// Faces, mesh edges and feature edges: at least one is always on, so the model never
-    /// disappears. New windows start as the last one was set.
+    /// disappears. New windows start as the last one was set (Settings ▸ General shows it).
     private(set) var showsFaces: Bool
     private(set) var showsMeshEdges: Bool
     private(set) var showsFeatureEdges: Bool
 
-    init(renderer: MeshRenderer? = RenderContext.shared.map { MeshRenderer(context: $0) }) {
+    init(renderer: MeshRenderer? = RenderContext.shared.map { MeshRenderer(context: $0) },
+         preferences: ViewerPreferences = .shared) {
         self.renderer = renderer
-        (showsFaces, showsMeshEdges, showsFeatureEdges) = ViewerSettings.lastDisplay
+        self.preferences = preferences
+        if preferences.opensInPerspective {
+            isPerspective = true
+            renderer?.setInitialProjection(.perspective)
+        }
+        (showsFaces, showsMeshEdges, showsFeatureEdges) =
+            (preferences.showsFaces, preferences.showsMeshEdges, preferences.showsFeatureEdges)
         if !showsFaces && !showsMeshEdges && !showsFeatureEdges { showsFaces = true }
         history.current = { [weak renderer] in renderer?.camera ?? Camera(yaw: 0, pitch: 0) }
         history.restore = { [weak self] camera in
-            self?.renderer?.setCamera(camera)
-            self?.isPerspective = camera.projection == .perspective
+            guard let self else { return }
+            renderer?.setCamera(camera)
+            if !is2D { setProjectionState(camera.projection == .perspective) }
         }
         renderer?.onCameraChange = { [weak self, weak renderer] change, before in
             self?.history.record(change, before: before, inGesture: renderer?.isInGesture ?? false)
@@ -49,8 +59,14 @@ final class ViewportController {
 
     func setPerspective(_ on: Bool) {
         guard !is2D else { return }
-        isPerspective = on
+        setProjectionState(on)
         renderer?.setProjection(on ? .perspective : .parallel)
+    }
+
+    /// The toolbar's state, and the next window's (2D windows, always parallel, don't count).
+    private func setProjectionState(_ on: Bool) {
+        isPerspective = on
+        if preferences.opensInPerspective != on { preferences.opensInPerspective = on }
     }
 
     func fit() { renderer?.fit() }
@@ -78,12 +94,17 @@ final class ViewportController {
         applyDisplay()
     }
 
-    /// The app-wide mesh edge options.
-    func apply(_ preferences: ViewerPreferences) {
-        guard var display = renderer?.display else { return }
-        display.meshEdgeWidth = preferences.meshEdgeWidth.points
-        display.hidesMeshEdgesWhileMoving = preferences.hidesMeshEdgesWhileMoving
-        renderer?.display = display // one assignment: one frame
+    /// The Settings that reach the renderer: one `display` assignment, so one frame.
+    func apply(_ settings: ViewerPreferences.Rendering) {
+        guard let renderer else { return }
+        renderer.orbitStyle = settings.orbitStyle.camera
+        renderer.sampleCount = settings.sampleCount
+        var display = renderer.display
+        display.featureEdgeWidth = settings.featureEdgeWidth
+        display.meshEdgeWidth = settings.meshEdgeWidth
+        display.featureEdgesWhileMoving = settings.featureEdgesWhileMoving
+        display.meshEdgesWhileMoving = settings.meshEdgesWhileMoving
+        renderer.display = display
     }
 
     private func applyDisplay() {
@@ -93,6 +114,8 @@ final class ViewportController {
             display.featureEdges = showsFeatureEdges
             renderer?.display = display
         }
-        ViewerSettings.lastDisplay = (showsFaces, showsMeshEdges, showsFeatureEdges)
+        if preferences.showsFaces != showsFaces { preferences.showsFaces = showsFaces }
+        if preferences.showsMeshEdges != showsMeshEdges { preferences.showsMeshEdges = showsMeshEdges }
+        if preferences.showsFeatureEdges != showsFeatureEdges { preferences.showsFeatureEdges = showsFeatureEdges }
     }
 }

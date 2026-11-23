@@ -14,7 +14,13 @@ struct SurfaceFragment {
     float4 position [[position]];
     half3 normal; // half: less to store and interpolate per vertex and fragment (Lessons §4)
     uint part [[flat]]; // placed draws only
+    float clip [[clip_distance]]; // Section tool: negative on the hidden side (DESIGN.md §8.6)
 };
+
+/// The Section tool's clipping, done by the rasterizer: free. Positive where the model is shown.
+static float clipDistance(float3 p, constant MVFrameUniforms &frame) {
+    return frame.clipPlane.w - dot(frame.clipPlane.xyz, p);
+}
 
 struct SurfaceOutput {
     float4 color [[color(MVAttachmentColor)]];
@@ -40,6 +46,7 @@ vertex SurfaceFragment surface_vertex(uint vertexID [[vertex_id]],
     }
     out.position = frame.viewProjection * float4(p, 1);
     out.normal = half3(n);
+    out.clip = clipDistance(p, frame);
     return out;
 }
 
@@ -49,11 +56,20 @@ static uint triangleWord(uint primitive, constant uint &firstTriangle, const dev
     return placed ? 0 : triangleParts[firstTriangle + primitive];
 }
 
-/// The fragment's part and CAD face, + 1 each (0: none) for the pick image.
+/// The fragment's part + 1 and item for the pick image: CAD models, the face + 1; meshes, the
+/// triangle + 1 (MVPick…).
 static uint2 fragmentID(uint flatPart, uint word, uint primitive, constant uint &firstTriangle,
                         const device uint *triangleFaces) {
     if (placed) return uint2(flatPart + 1, triangleFaces[firstTriangle + primitive] + 1);
-    return uint2((word & MVTrianglePartMask) + 1, 0);
+    return uint2((word & MVTrianglePartMask) + 1, firstTriangle + primitive + 1);
+}
+
+/// Parts under the pointer (selection tool's Part mode) are drawn a little lighter, selected
+/// parts more.
+static half3 partHighlight(half3 color, uint flags) {
+    if (flags & MVPartFlagSelected) return mix(color, half3(1), 0.3h);
+    if (flags & MVPartFlagHovered) return mix(color, half3(1), 0.15h);
+    return color;
 }
 
 /// Lit color of a surface fragment. Half precision: plenty for 8-bit colors, and twice the ALU
@@ -99,10 +115,7 @@ fragment SurfaceOutput surface_fragment(SurfaceFragment in [[stage_in]],
     uint2 id = fragmentID(in.part, word, primitive, firstTriangle, triangleFaces);
     MVPart part = parts[id.x - 1];
     half3 color = shade(half3(part.color.rgb), in.normal, frontFacing, frame);
-    // Selected parts are drawn lighter.
-    if (part.flags & MVPartFlagSelected) {
-        color = mix(color, half3(1), 0.3h);
-    }
+    color = partHighlight(color, part.flags);
     // Mesh edges: costs nothing when hidden.
     if (frame.edges.x > 0) {
         color = mix(color, color * half(1 - frame.edges.y), half(meshEdgeCoverage(edgePixels(barycentric), word, frame)));
@@ -131,8 +144,7 @@ fragment SurfaceOutput surface_wire_fragment(SurfaceFragment in [[stage_in]],
     if (word >> MVTriangleFlagsShift != 0 && meshEdgeCoverage(pixels, word, frame) < 0.5) discard_fragment();
     uint2 id = fragmentID(in.part, word, primitive, firstTriangle, triangleFaces);
     MVPart part = parts[id.x - 1];
-    half3 color = half3(part.color.rgb) * 0.8h;
-    if (part.flags & MVPartFlagSelected) color = mix(color, half3(1), 0.3h);
+    half3 color = partHighlight(half3(part.color.rgb) * 0.8h, part.flags);
     SurfaceOutput out;
     out.color = float4(float3(color), 1);
     out.id = id;
@@ -147,6 +159,8 @@ fragment SurfaceOutput surface_wire_fragment(SurfaceFragment in [[stage_in]],
 struct EdgeFragment {
     float4 position [[position]];
     uint part [[flat]];
+    uint edge [[flat]]; // for the pick image
+    float clip [[clip_distance]];
 };
 
 vertex EdgeFragment feature_edge_vertex(uint vertexID [[vertex_id]],
@@ -159,6 +173,8 @@ vertex EdgeFragment feature_edge_vertex(uint vertexID [[vertex_id]],
                                         constant uint &drawPart [[buffer(MVBufferDrawPart), function_constant(placed)]]) {
     float3 pa = float3(positions[edgeNodes[2 * edge]]), pb = float3(positions[edgeNodes[2 * edge + 1]]);
     EdgeFragment out;
+    out.edge = edge;
+    out.clip = 1;
     if (placed) {
         float4x4 transform = partTransforms[drawPart];
         pa = (transform * float4(pa, 1)).xyz;
@@ -169,6 +185,8 @@ vertex EdgeFragment feature_edge_vertex(uint vertexID [[vertex_id]],
     }
     float4 a = frame.viewProjection * float4(pa, 1);
     float4 b = frame.viewProjection * float4(pb, 1);
+    // Clipped like the faces, at each end (the strip's long sides follow the segment).
+    out.clip = clipDistance(vertexID < 2 ? pa : pb, frame);
     if (a.w <= 0 || b.w <= 0) { // behind the eye (perspective): skip the edge
         out.position = float4(0, 0, -2, 1);
         return out;
@@ -193,11 +211,11 @@ fragment SurfaceOutput feature_edge_fragment(EdgeFragment in [[stage_in]],
                                              constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]]) {
     MVPart part = parts[in.part];
     // On faces: dark lines. Without faces: the part's color.
-    half3 color = frame.lines.y > 0 ? half3(part.color.rgb) * 0.18h : half3(part.color.rgb);
-    if (part.flags & MVPartFlagSelected) color = mix(color, half3(1), 0.3h);
+    half3 color = frame.lines.y > 0 ? half3(part.color.rgb) * half(1 - frame.edges.z) : half3(part.color.rgb);
+    color = partHighlight(color, part.flags);
     SurfaceOutput out;
     out.color = float4(float3(color), 1);
-    out.id = uint2(in.part + 1, 0);
+    out.id = uint2(in.part + 1, (frame.reserved.x > 0.5 ? MVPickLineBit : MVPickEdgeBit) | (in.edge + 1));
     return out;
 }
 

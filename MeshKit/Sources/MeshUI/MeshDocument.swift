@@ -49,7 +49,8 @@ public final class MeshDocument: ReadableDocument {
     public init(configuration: URLDocumentConfiguration) {
         fileName = configuration.fileURL?.deletingPathExtension().lastPathComponent
         filePath = configuration.fileURL?.standardizedFileURL.path
-        meshingLevel = filePath.flatMap(ViewerSettings.meshingLevel(forFile:)) ?? .medium
+        // The level chosen for this file in the inspector, or the default from Settings.
+        meshingLevel = filePath.flatMap(ViewerSettings.meshingLevel(forFile:)) ?? ViewerPreferences.shared.meshingLevel
     }
 
     var displayName: String { fileName ?? String(localized: "Untitled") }
@@ -130,6 +131,8 @@ public final class MeshDocument: ReadableDocument {
         guard let loaded, let cadFile = loaded.cadFile, level != meshingLevel else { return }
         meshingLevel = level
         if let filePath { ViewerSettings.setMeshingLevel(level, forFile: filePath) }
+        // The next new STEP file opens at this level too: Settings shows the last choice.
+        ViewerPreferences.shared.meshingLevel = level
         remeshTask?.cancel()
         remeshProgress = 0
         let previous = remeshTask

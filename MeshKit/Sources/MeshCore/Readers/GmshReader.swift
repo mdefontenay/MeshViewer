@@ -27,46 +27,9 @@ enum GmshReader {
 
     static func read(_ file: MappedFile) throws -> MeshModel {
         let start = ContinuousClock.now
-        let base = file.base
-        var c = TextCursor(base, 0..<file.count)
-        var context = Context()
-        context.header = try header(&c)
-        var elements: GmshElements.Result?
         var phases: [(String, ContinuousClock.Instant)] = []
         let signposter = Diagnostics.io
-        while true {
-            c.skipWhitespace()
-            if c.isAtEnd { break }
-            let name = c.word().text
-            guard name.hasPrefix("$") else { throw invalid(String(localized: "a section doesn’t start with its name"), c, base) }
-            c.skipLine()
-            switch name {
-            case "$PhysicalNames":
-                try physicalNames(&c, &context, base)
-            case "$Entities" where context.header.version4:
-                try entities(&c, &context, base)
-            case "$Nodes":
-                try signposter.withIntervalSignpost("Gmsh nodes") { try nodes(&c, &context, base) }
-                phases.append(("nodes", .now))
-            case "$Elements":
-                guard let tags = context.tags else { throw invalid(String(localized: "its elements come before its nodes"), c, base) }
-                elements = try signposter.withIntervalSignpost("Gmsh elements") {
-                    try GmshElements.read(&c, context, tags: tags, base: base)
-                }
-                phases.append(("elements", .now))
-            default:
-                break
-            }
-            // Up to the section's end line (other sections are skipped whole).
-            let end = "$End" + name.dropFirst()
-            guard let found = find(end, from: c.p, in: base, count: file.count) else {
-                throw MeshReadError.invalidGmsh(String(localized: "its \(String(name.dropFirst())) section has no end."))
-            }
-            c.p = base + found + end.utf8.count
-        }
-        guard let elements, let tags = context.tags else {
-            throw MeshReadError.invalidGmsh(String(localized: "it has no nodes or no elements."))
-        }
+        let (context, elements, tags) = try sections(file, cellsOnly: false, phases: &phases)
         try Task.checkCancellation()
 
         let parts: [MSHPart]
@@ -86,9 +49,13 @@ enum GmshReader {
         } else {
             throw MeshReadError.invalidGmsh(String(localized: "it has no surface or volume elements to show."))
         }
-        let model = try MSHSurface.build(
+        var model = try MSHSurface.build(
             nodes: context.nodes, parts: parts,
             volumeInfo: VolumeMeshInfo(formatName: "Gmsh", nodeCount: tags.count, cellCount: elements.cells, boundaryFaceCount: faceCount))
+        if elements.cells > 0 {
+            // The cells are read on first use: the sections are walked again (DESIGN.md §5.6).
+            model = model.withVolumeCells { origin in try Self.cells(file, origin: origin) }
+        }
         phases.append(("surface", .now))
         var last = start
         let times = phases.map { name, time in
@@ -97,6 +64,94 @@ enum GmshReader {
         }.joined(separator: ", ")
         Diagnostics.log.info("Read Gmsh \(context.header.version4 ? "4.1" : "2.2", privacy: .public) \(context.header.binary ? "binary" : "ASCII", privacy: .public) mesh: \(tags.count) nodes, \(elements.cells) cells, \(faceCount) boundary faces\(elements.surfaceFaces > 0 ? "" : " (outer faces of the cells)", privacy: .public) in \(parts.count) parts; \((ContinuousClock.now - start) / .milliseconds(1)) ms (\(times, privacy: .public))")
         return model
+    }
+
+    /// The volume cells, on first use: nodes and volume elements read again (surfaces skipped),
+    /// cells by type (tetrahedra, pyramids, prisms, hexahedra), a zone per volume physical group
+    /// (or volume without a group).
+    static func cells(_ file: MappedFile, origin: SIMD3<Double>) throws -> VolumeCells {
+        guard file.isUnchanged else { throw MeshReadError.fileChanged }
+        file.prefetch(first: file.count)
+        var phases: [(String, ContinuousClock.Instant)] = []
+        let (context, elements, tags) = try sections(file, cellsOnly: true, phases: &phases)
+        try Task.checkCancellation()
+        let nodes = context.nodes.pointer
+        let positions = VolumeCellBuilder.positions(count: tags.count, origin: origin) { i in
+            SIMD3(nodes[i * 3], nodes[i * 3 + 1], nodes[i * 3 + 2])
+        }
+        let order: [CellType] = [.tetrahedron, .pyramid, .prism, .hexahedron]
+        let blocks = order.enumerated().map { f, type in (type: type, count: elements.volumes.groups[f].count) }
+        let (types, offsets, out, starts) = try VolumeCellBuilder.fixedLayout(blocks)
+        var runs: [CellRun] = []
+        var zoneKeys: [Int32] = []
+        for f in 0..<4 {
+            let corners = elements.volumes.corners[f]
+            if corners.count > 0 {
+                (out.pointer + starts[f].entry).update(from: corners.pointer, count: corners.count)
+            }
+            // Zones: runs of one group key (blocks of one volume keep theirs).
+            let keys = elements.volumes.groups[f].pointer
+            var i = 0
+            while i < blocks[f].count {
+                var j = i + 1
+                while j < blocks[f].count, keys[j] == keys[i] { j += 1 }
+                let zone = zoneKeys.firstIndex(of: keys[i]) ?? { zoneKeys.append(keys[i]); return zoneKeys.count - 1 }()
+                if let last = runs.last, last.zone == zone, last.first + last.count == starts[f].cell + i {
+                    runs[runs.count - 1].count += j - i
+                } else {
+                    runs.append(CellRun(first: starts[f].cell + i, count: j - i, zone: zone))
+                }
+                i = j
+            }
+        }
+        try Task.checkCancellation()
+        return try VolumeCellBuilder.finish(positions: positions, types: types, offsets: offsets, nodes: out,
+                                            zoneNames: zoneKeys.map { name(of: Int($0), dimension: 3, context) }, runs: runs)
+    }
+
+    /// Walks the sections: names, entities, nodes, elements (`cellsOnly`: volume elements only, all kept).
+    private static func sections(_ file: MappedFile, cellsOnly: Bool, phases: inout [(String, ContinuousClock.Instant)])
+        throws -> (Context, GmshElements.Result, NodeTags) {
+        let base = file.base
+        var c = TextCursor(base, 0..<file.count)
+        var context = Context()
+        context.header = try header(&c)
+        var elements: GmshElements.Result?
+        let signposter = Diagnostics.io
+        while true {
+            c.skipWhitespace()
+            if c.isAtEnd { break }
+            let name = c.word().text
+            guard name.hasPrefix("$") else { throw invalid(String(localized: "a section doesn’t start with its name"), c, base) }
+            c.skipLine()
+            switch name {
+            case "$PhysicalNames":
+                try physicalNames(&c, &context, base)
+            case "$Entities" where context.header.version4:
+                try entities(&c, &context, base)
+            case "$Nodes":
+                try signposter.withIntervalSignpost("Gmsh nodes") { try nodes(&c, &context, base) }
+                phases.append(("nodes", .now))
+            case "$Elements":
+                guard let tags = context.tags else { throw invalid(String(localized: "its elements come before its nodes"), c, base) }
+                elements = try signposter.withIntervalSignpost("Gmsh elements") {
+                    try GmshElements.read(&c, context, tags: tags, base: base, cellsOnly: cellsOnly)
+                }
+                phases.append(("elements", .now))
+            default:
+                break
+            }
+            // Up to the section's end line (other sections are skipped whole).
+            let end = "$End" + name.dropFirst()
+            guard let found = find(end, from: c.p, in: base, count: file.count) else {
+                throw MeshReadError.invalidGmsh(String(localized: "its \(String(name.dropFirst())) section has no end."))
+            }
+            c.p = base + found + end.utf8.count
+        }
+        guard let elements, let tags = context.tags else {
+            throw MeshReadError.invalidGmsh(String(localized: "it has no nodes or no elements."))
+        }
+        return (context, elements, tags)
     }
 
     /// A part's name: its physical group's name, "Physical Surface 3", or "Surface 3" for an entity.

@@ -79,10 +79,22 @@ enum OBJReader {
         var objectNames: [String] = [], objectOfName: [String: Int] = [:]
         var partOfName: [String: Int] = [:]
         var object: Int?
+        var groupStart: Int?          // first triangle of the latest group, while no object came
+        var pieceStarts: [Int] = []
+        var holdsObjects = false      // an empty group is followed by objects: they are its pieces
         var runs = [PartRun(firstTriangle: 0, part: 0)]
         for (i, chunk) in chunks.enumerated() {
             for group in chunk.groups {
                 let part: Int
+                let firstTriangle = (cornerBase[i] + group.corner) / 3
+                if group.isObject, object == nil, let start = groupStart, holdsObjects || start == firstTriangle {
+                    // A group with no faces of its own before the first object holds the objects
+                    // (mesh pieces of one part, e.g. "g Part 1" then "o mesh0", "o mesh1"…).
+                    holdsObjects = true
+                    pieceStarts.append(firstTriangle)
+                    continue
+                }
+                if !group.isObject, object == nil { groupStart = firstTriangle }
                 if group.isObject {
                     if let existing = objectOfName[group.name] {
                         object = existing
@@ -105,7 +117,7 @@ enum OBJReader {
                         partObjects.append(object)
                     }
                 }
-                runs.append(PartRun(firstTriangle: (cornerBase[i] + group.corner) / 3, part: part))
+                runs.append(PartRun(firstTriangle: firstTriangle, part: part))
             }
         }
         // Objects that hold groups are assemblies; the object's own part goes inside it.
@@ -117,7 +129,8 @@ enum OBJReader {
         var partAssemblies = partObjects.map { $0.flatMap { assemblyOfObject[$0] } }
         for (object, part) in objectParts.enumerated() { partAssemblies[part] = assemblyOfObject[object] }
         return try SurfaceBuilder.build(IndexedCorners(vertices: vertices, corners: corners), partNames: names, runs: runs,
-                                        partAssemblies: partAssemblies, assemblies: assemblies, triangleFlags: flags)
+                                        partAssemblies: partAssemblies, assemblies: assemblies, triangleFlags: flags,
+                                        pieceStarts: pieceStarts)
     }
 
     private static func parse(_ base: UnsafePointer<UInt8>, _ range: Range<Int>) -> Chunk {

@@ -13,6 +13,7 @@ struct ViewportView: NSViewRepresentable {
     let openStart: ContinuousClock.Instant?
     /// The same file meshed again: hidden and selected parts and faces stay.
     let keepsPartStates: Bool
+    let backgroundStyle: ViewerPreferences.BackgroundStyle
     let insets: ViewportGeometry.Insets
 
     func makeNSView(context: Context) -> ViewportMetalView {
@@ -31,6 +32,7 @@ struct ViewportView: NSViewRepresentable {
     func updateNSView(_ view: ViewportMetalView, context: Context) {
         view.renderer?.visibleInsets = insets
         view.renderer?.show(mesh, openStart: openStart, keepingPartStates: keepsPartStates)
+        view.backgroundStyle = backgroundStyle
         view.updateColors()
     }
 }
@@ -40,6 +42,8 @@ struct ViewportView: NSViewRepresentable {
 final class ViewportMetalView: MTKView {
     var renderer: MeshRenderer?
     weak var model: WindowModel?
+    /// Settings ▸ Appearance ▸ Background.
+    var backgroundStyle = ViewerPreferences.BackgroundStyle.automatic
 
     /// Trackpad scroll: zoom factor `exp(points × this)`.
     static let scrollZoomRate = 0.004
@@ -49,6 +53,8 @@ final class ViewportMetalView: MTKView {
     /// A press that moves less than this is a click, not a drag.
     static let clickTolerance = 3.0
 
+    /// A drag that started on the section plane's border moves the plane (⌥: tilts it).
+    private var sectionDrag: (last: NSPoint, tilting: Bool, moved: Bool)?
     private var pressLocation: NSPoint?
     private var lastDrag: NSPoint?
     private var isDragging = false
@@ -73,9 +79,14 @@ final class ViewportMetalView: MTKView {
         updateColors()
     }
 
-    /// Light or dark gradient, and the accent color for the selection outline.
+    /// Light or dark gradient (the appearance's, or the one chosen in Settings), and the accent
+    /// color for the selection outline.
     func updateColors() {
-        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let dark = switch backgroundStyle {
+        case .automatic: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        case .light: false
+        case .dark: true
+        }
         renderer?.background = dark ? .dark : .light
         if let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
             renderer?.outlineColor = MeshRenderer.Background.linear(
@@ -87,10 +98,25 @@ final class ViewportMetalView: MTKView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        let point = location(of: event)
+        if let model, model.section.isOn, renderer?.isOnSectionHandle(point) == true {
+            sectionDrag = (point, event.modifierFlags.contains(.option), false)
+            model.section.beginDrag()
+            NSCursor.closedHand.set()
+            return
+        }
         beginPress(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let drag = sectionDrag {
+            let point = location(of: event)
+            if let plane = renderer?.sectionPlane(draggedFrom: drag.last, to: point, tilting: drag.tilting) {
+                model?.section.dragTo(plane)
+            }
+            sectionDrag = (point, drag.tilting, true)
+            return
+        }
         guard let (dx, dy) = dragDelta(event) else { return }
         if event.modifierFlags.contains(.shift) || renderer?.viewPlane != nil { // 2D: no orbit, a drag pans
             renderer?.pan(dx: dx, dy: dy)
@@ -100,6 +126,16 @@ final class ViewportMetalView: MTKView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let drag = sectionDrag {
+            sectionDrag = nil
+            model?.section.endDrag(drag.tilting ? String(localized: "Tilt Section") : String(localized: "Move Section"))
+            NSCursor.openHand.set()
+            if !drag.moved { // a click on the border: the selection tool's click
+                let extending = !event.modifierFlags.isDisjoint(with: [.command, .shift])
+                model?.click(at: location(of: event), extending: extending)
+            }
+            return
+        }
         if !isDragging && event.modifierFlags.contains(.control) {
             showContextMenu(event) // Control-click: same menu as a right-click
         } else if !isDragging {
@@ -133,8 +169,43 @@ final class ViewportMetalView: MTKView {
 
     /// Esc clears the selection.
     override func cancelOperation(_ sender: Any?) {
-        model?.parts.deselectAll()
+        model?.deselectAll()
     }
+
+    // MARK: - Hover
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if trackingAreas.isEmpty {
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited,
+                                                                  .activeInKeyWindow, .inVisibleRect],
+                                           owner: self))
+        }
+    }
+
+    /// The selection tool highlights what a click would select.
+    override func mouseMoved(with event: NSEvent) {
+        let point = location(of: event)
+        // The section plane's border can be dragged: an open hand over it (4 points projected).
+        let onHandle = model?.section.isOn == true && renderer?.isOnSectionHandle(point) == true
+        if onHandle != sectionHandleShown {
+            sectionHandleShown = onHandle
+            renderer?.setSectionHandleHovered(onHandle)
+            (onHandle ? NSCursor.openHand : NSCursor.arrow).set()
+        }
+        model?.hover(at: point)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        model?.hover(at: nil)
+        if sectionHandleShown {
+            sectionHandleShown = false
+            renderer?.setSectionHandleHovered(false)
+            NSCursor.arrow.set()
+        }
+    }
+
+    private var sectionHandleShown = false
 
     private func beginPress(_ event: NSEvent) {
         pressLocation = location(of: event)
@@ -161,6 +232,7 @@ final class ViewportMetalView: MTKView {
             guard hypot(point.x - start.x, point.y - start.y) >= Self.clickTolerance else { return nil }
             isDragging = true
             renderer?.beginGesture()
+            model?.hover(at: nil)
         }
         lastDrag = point
         return (Double(point.x - last.x), Double(point.y - last.y))
@@ -173,7 +245,7 @@ final class ViewportMetalView: MTKView {
         // The setting decides whether that zooms in or out.
         let forward = Double(event.scrollingDeltaY) * (event.isDirectionInvertedFromDevice ? -1 : 1)
         guard forward != 0 else { return }
-        let zoomIn = forward * ViewerSettings.scrollZoomDirection.sign
+        let zoomIn = forward * ViewerPreferences.shared.scrollZoomDirection.sign
         if event.hasPreciseScrollingDeltas {
             renderer?.zoom(by: exp(zoomIn * Self.scrollZoomRate), atViewPoint: location(of: event))
         } else {

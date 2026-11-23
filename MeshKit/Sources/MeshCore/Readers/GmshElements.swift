@@ -99,8 +99,9 @@ enum GmshElements {
         var error: MeshReadError?
     }
 
+    /// - Parameter cellsOnly: read every volume element and no surface element (volume cells on first use).
     static func read(_ c: inout TextCursor, _ context: GmshReader.Context, tags: NodeTags,
-                     base: UnsafePointer<UInt8>) throws -> Result {
+                     base: UnsafePointer<UInt8>, cellsOnly: Bool = false) throws -> Result {
         let header = context.header
         var jobs: [Job] = []
         var keepVolumes = true
@@ -140,8 +141,9 @@ enum GmshElements {
                 read += n
             }
             c.p = b.cursor
-            keepVolumes = !blocks.contains { [.triangle, .quad].contains(type($0.type)?.shape) }
+            keepVolumes = cellsOnly || !blocks.contains { [.triangle, .quad].contains(type($0.type)?.shape) }
             for block in blocks {
+                if cellsOnly, type(block.type).flatMap({ family($0.shape) }) == nil { continue }
                 if !keepVolumes, type(block.type).flatMap({ family($0.shape) }) != nil {
                     skippedCells += block.count
                     continue
@@ -180,7 +182,7 @@ enum GmshElements {
                 }
             }
             // Surfaces first: when there are some, volume blocks are only counted.
-            keepVolumes = !blocks.contains { $0.dimension == 2 && $0.count > 0 }
+            keepVolumes = cellsOnly || !blocks.contains { $0.dimension == 2 && $0.count > 0 }
             for (i, block) in blocks.enumerated() {
                 let groups = block.dimension == 3 ? context.volumeGroups : context.surfaceGroups
                 let key = groups[block.entity] ?? -block.entity
@@ -188,7 +190,7 @@ enum GmshElements {
                     skippedCells += block.count
                     continue
                 }
-                guard block.dimension >= 2 else { continue }
+                guard block.dimension >= (cellsOnly ? 3 : 2) else { continue }
                 if header.binary {
                     jobs += Parallel.ranges(block.count, minimum: 16_384).map {
                         .binary(offset: block.start, elements: $0, type: block.type, key: key, tags: -1, at: -1)
@@ -218,13 +220,13 @@ enum GmshElements {
         }
         let sizeT = header.sizeT
         let pieces = Parallel.map(jobs.count) { j in
-            parse(jobs[j], base: base, tags: tags, sizeT: sizeT, keepVolumes: keepVolumes, direct: direct)
+            parse(jobs[j], base: base, tags: tags, sizeT: sizeT, keepVolumes: keepVolumes, cellsOnly: cellsOnly, direct: direct)
         }
         if let error = pieces.lazy.compactMap(\.error).first { throw error }
-        return try merge(pieces, skippedCells: skippedCells, direct: direct)
+        return try merge(pieces, skippedCells: skippedCells, direct: direct, cellsOnly: cellsOnly)
     }
 
-    private static func merge(_ pieces: [Piece], skippedCells: Int, direct: OuterFaces.Cells?) throws -> Result {
+    private static func merge(_ pieces: [Piece], skippedCells: Int, direct: OuterFaces.Cells?, cellsOnly: Bool) throws -> Result {
         var groups: [Int: [TriangleList]] = [:]
         var surfaceFaces = 0, cells = skippedCells
         for piece in pieces {
@@ -234,7 +236,7 @@ enum GmshElements {
         }
         let keys = groups.keys.sorted { a, b in (a >= 1) != (b >= 1) ? a >= 1 : abs(a) < abs(b) }
         var volumes = direct ?? OuterFaces.Cells()
-        if surfaceFaces == 0 && direct == nil {
+        if (surfaceFaces == 0 || cellsOnly) && direct == nil {
             for f in 0..<4 {
                 let corners = SharedArray<UInt32>(count: pieces.reduce(0) { $0 + $1.volumes[f].count })
                 let keys = SharedArray<Int32>(count: pieces.reduce(0) { $0 + $1.groups[f].count })
@@ -249,16 +251,17 @@ enum GmshElements {
     }
 
     private static func parse(_ job: Job, base: UnsafePointer<UInt8>, tags: NodeTags, sizeT: Int, keepVolumes: Bool,
-                              direct: OuterFaces.Cells?) -> Piece {
+                              cellsOnly: Bool, direct: OuterFaces.Cells?) -> Piece {
         // The element's nodes, on this thread's stack: small heap buffers of parallel jobs can
         // share cache lines, and every write then bounces between cores (Lessons §2).
         withUnsafeTemporaryAllocation(of: UInt32.self, capacity: 128) { buffer in
-            parse(job, base: base, tags: tags, sizeT: sizeT, keepVolumes: keepVolumes, direct: direct, nodes: buffer.baseAddress!)
+            parse(job, base: base, tags: tags, sizeT: sizeT, keepVolumes: keepVolumes, cellsOnly: cellsOnly, direct: direct,
+                  nodes: buffer.baseAddress!)
         }
     }
 
     private static func parse(_ job: Job, base: UnsafePointer<UInt8>, tags: NodeTags, sizeT: Int, keepVolumes: Bool,
-                              direct: OuterFaces.Cells?, nodes: UnsafeMutablePointer<UInt32>) -> Piece {
+                              cellsOnly: Bool, direct: OuterFaces.Cells?, nodes: UnsafeMutablePointer<UInt32>) -> Piece {
         var piece = Piece()
         // Surface triangles, as runs of one part key each.
         var runs: [(key: Int, triangles: TriangleList)] = []
@@ -287,6 +290,7 @@ enum GmshElements {
             let n = corners(info.shape)
             switch info.shape {
             case .triangle, .quad:
+                if cellsOnly { return nil }
                 let quad = info.shape == .quad
                 triangles.corners.reserveCapacity(triangles.corners.count + elements.count * (quad ? 6 : 3))
                 for e in elements {

@@ -135,13 +135,19 @@ public final class MeshModel: Sendable {
     public let indices: SharedArray<UInt32>
     public let triangleParts: SharedArray<UInt32>
     public let triangleRuns: [TriangleRun]
+    /// First triangle of each piece the file draws inside a part (OBJ `o` objects in a group), in
+    /// increasing order; empty if there are none. A piece's border is a feature edge, whatever its angle.
+    public let pieceStarts: [Int]
     public let parts: [MeshPart]
     /// The file's structure above the parts (STEP assemblies, OBJ objects); empty if flat.
     public let assemblies: [PartAssembly]
     /// CAD files: shapes drawn as placed copies, faces and their borders. Nil for meshes.
     public let cad: CADStructure?
-    /// Volume meshes: the cells in the file (not loaded; the boundary is what's drawn). Nil otherwise.
+    /// Volume meshes: the cells in the file, as its header counts them (the boundary is what's drawn). Nil otherwise.
     public let volumeInfo: VolumeMeshInfo?
+    /// Volume meshes: reads the cells the first time they're asked for (the Section tool). Nil
+    /// for surfaces and 2D meshes.
+    public let volumeCells: VolumeCellLoader?
     /// Segments drawn as lines (DXF lines, 2D mesh boundaries); nil if there are none.
     public let lines: ModelLines?
     /// What the file says beyond its geometry (DXF units, items not drawn); nil if nothing.
@@ -153,8 +159,9 @@ public final class MeshModel: Sendable {
                 vertexNodes: SharedArray<UInt32>, normals: SharedArray<Float>,
                 indices: SharedArray<UInt32>, triangleParts: SharedArray<UInt32>,
                 triangleRuns: [TriangleRun], parts: [MeshPart], assemblies: [PartAssembly] = [],
-                cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil,
-                lines: ModelLines? = nil, details: FileDetails? = nil, isDrawing: Bool = false) {
+                cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil, volumeCells: VolumeCellLoader? = nil,
+                lines: ModelLines? = nil, details: FileDetails? = nil, isDrawing: Bool = false,
+                pieceStarts: [Int] = []) {
         self.origin = origin
         self.bounds = bounds
         self.positions = positions
@@ -163,13 +170,24 @@ public final class MeshModel: Sendable {
         self.indices = indices
         self.triangleParts = triangleParts
         self.triangleRuns = triangleRuns
+        self.pieceStarts = pieceStarts
         self.parts = parts
         self.assemblies = assemblies
         self.cad = cad
         self.volumeInfo = volumeInfo
+        self.volumeCells = volumeCells
         self.lines = lines
         self.details = details
         self.isDrawing = isDrawing
+    }
+
+    /// The same model whose volume cells `read` gives, on first use, relative to `origin`.
+    public func withVolumeCells(_ read: @escaping @Sendable (_ origin: SIMD3<Double>) throws -> VolumeCells) -> MeshModel {
+        MeshModel(origin: origin, bounds: bounds, positions: positions, vertexNodes: vertexNodes, normals: normals,
+                  indices: indices, triangleParts: triangleParts, triangleRuns: triangleRuns, parts: parts,
+                  assemblies: assemblies, cad: cad, volumeInfo: volumeInfo,
+                  volumeCells: VolumeCellLoader(origin: origin, read: read),
+                  lines: lines, details: details, isDrawing: isDrawing, pieceStarts: pieceStarts)
     }
 
     public var nodeCount: Int { positions.count / 3 }

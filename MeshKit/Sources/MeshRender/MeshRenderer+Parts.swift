@@ -1,6 +1,6 @@
 import MeshCore
 import MeshShaderTypes
-import QuartzCore
+import simd
 
 /// What one CAD part draws: its shape's triangles and border segments, minus hidden faces and
 /// the borders that no shown face touches.
@@ -27,10 +27,11 @@ extension MeshRenderer {
     public func setPartStates(hidden: Set<Int>, selected: Set<Int>, hiddenFaces: [Int: Set<Int>] = [:]) {
         let hiddenFaces = hiddenFaces.filter { !$0.value.isEmpty }
         guard hidden != hiddenParts || selected != selectedParts || hiddenFaces != self.hiddenFaces else { return }
+        let visibilityChanged = hidden != hiddenParts
         hiddenParts = hidden
         selectedParts = selected
         self.hiddenFaces = hiddenFaces
-        updatePartTable()
+        updatePartTable(visibilityChanged: visibilityChanged)
         // Drawn now, not at the next display pass: SwiftUI may spend a while updating the sidebar
         // first, and the 3D view shouldn't wait for it.
         drawNowIfPossible()
@@ -39,7 +40,11 @@ extension MeshRenderer {
     /// Selected items in a CAD drawing (linear RGB): orange, clear on both white and black.
     static let drawingHighlight = Background.linear(1, 0.6, 0)
 
-    func updatePartTable() {
+    func updatePartTable(visibilityChanged: Bool = true) {
+        defer {
+            updateDrawnSizes(visibilityChanged: visibilityChanged)
+            if visibilityChanged { fillParts = nil } // made again by the next fill
+        }
         guard let mesh else {
             drawSpans = []
             lineSpans = []
@@ -50,10 +55,15 @@ extension MeshRenderer {
             var flags: UInt32 = 0
             if !hiddenParts.contains(id) { flags |= UInt32(MVPartFlagVisible) }
             if selectedParts.contains(id) { flags |= UInt32(MVPartFlagSelected) }
+            if hoveredPart == id { flags |= UInt32(MVPartFlagHovered) }
             rows[id].flags = flags
-            // A CAD drawing ignores the file's colors: white, and orange when selected.
+            // A CAD drawing ignores the file's colors: white, orange when selected, light orange
+            // under the pointer.
             if mesh.model.isDrawing {
-                rows[id].color = SIMD4(selectedParts.contains(id) ? Self.drawingHighlight : SIMD3(repeating: 1), 1)
+                let color = selectedParts.contains(id) ? Self.drawingHighlight
+                    : hoveredPart == id ? simd_mix(SIMD3(repeating: 1), Self.drawingHighlight, SIMD3(repeating: 0.5))
+                    : SIMD3(repeating: 1)
+                rows[id].color = SIMD4(color, 1)
             }
         }
         if let cad = mesh.model.cad {
@@ -72,7 +82,22 @@ extension MeshRenderer {
         }
         drawSpans = spans
         featureEdgeSpans = visibleSpans(featureEdges?.edges.partRanges ?? [])
+        updateFillSpans()
         lineSpans = visibleSpans(mesh.model.lines?.partRanges ?? [])
+    }
+
+    /// What the visible parts draw (Auto edge hiding) and their size (edge widths).
+    private func updateDrawnSizes(visibilityChanged: Bool) {
+        if mesh?.model.cad != nil {
+            drawnTriangles = placedDraws.reduce(0) { $0 + $1.triangles.reduce(0) { $0 + $1.count } }
+            drawnFeatureEdges = placedDraws.reduce(0) { $0 + $1.borders.reduce(0) { $0 + $1.count } }
+        } else {
+            drawnTriangles = drawSpans.reduce(0) { $0 + $1.count }
+            drawnFeatureEdges = featureEdgeSpans.reduce(0) { $0 + $1.count }
+        }
+        guard visibilityChanged else { return } // a selection change: same parts on screen
+        let box = visibleBounds
+        visibleDiagonal = max(simd_length(box.max - box.min), 1e-9)
     }
 
     /// The ranges of visible parts (segments by part), neighbors merged.
@@ -115,30 +140,6 @@ extension MeshRenderer {
             }
         }
         return PlacedDraw(part: UInt32(part), triangles: triangles, borders: borders)
-    }
-
-    /// The visible part (and CAD face) under a point of the view (points, y up) in the last
-    /// frame, or nil. Hidden parts and faces are never drawn, so they're never picked.
-    public func pick(atViewPoint point: CGPoint, completion: @escaping @MainActor (Pick?) -> Void) {
-        guard let view, view.bounds.width > 0, view.bounds.height > 0 else {
-            completion(nil)
-            return
-        }
-        let scaleX = Double(view.drawableSize.width) / Double(view.bounds.width)
-        let scaleY = Double(view.drawableSize.height) / Double(view.bounds.height)
-        let x = Int(Double(point.x) * scaleX)
-        let y = Int((Double(view.bounds.height) - Double(point.y)) * scaleY) // textures start at the top
-        let start = ContinuousClock.now
-        partIDs.pick(x: x, y: y) { part in
-            let ms = Self.milliseconds(since: start)
-            Diagnostics.log.info("Pick: \(ms, format: .fixed(precision: 2)) ms")
-            completion(part)
-        }
-    }
-
-    /// Reads the part at a pixel of the last frame (texture coordinates, y down). For tests.
-    public func pick(pixelX x: Int, y: Int, completion: @escaping @MainActor (Pick?) -> Void) {
-        partIDs.pick(x: x, y: y, completion: completion)
     }
 
     /// Logs how long until the next frame is on screen (Select All, Hide All…, DESIGN.md §9).

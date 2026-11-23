@@ -7,24 +7,68 @@ public struct DisplayOptions: Sendable, Equatable {
     public var faces = true
     public var meshEdges = false
     public var featureEdges = false
-    /// Mesh edge width, points.
-    public var meshEdgeWidth = 1.0
-    /// Hide mesh edges while the camera moves, back 0.3 s after it stops (Lessons §4).
-    public var hidesMeshEdgesWhileMoving = true
+    /// Line widths, points: the most they get, while the model is large on screen (`fullWidthModelSize`).
+    public var meshEdgeWidth = DisplayOptions.defaultMeshEdgeWidth
+    public var featureEdgeWidth = DisplayOptions.defaultFeatureEdgeWidth
+    /// The model's size on screen (its visible parts' diagonal, points) from which edges have their
+    /// full width; smaller, they thin out with it, down to a pixel (0: always full width).
+    public var fullWidthModelSize = DisplayOptions.defaultFullWidthModelSize
+    /// Whether edges hide while the camera moves, back `MeshRenderer.edgesDelay` after it stops.
+    public var meshEdgesWhileMoving = EdgeHiding.automatic
+    public var featureEdgesWhileMoving = EdgeHiding.automatic
 
     public init(faces: Bool = true, meshEdges: Bool = false, featureEdges: Bool = false,
-                meshEdgeWidth: Double = 1, hidesMeshEdgesWhileMoving: Bool = true) {
+                meshEdgeWidth: Double = DisplayOptions.defaultMeshEdgeWidth,
+                featureEdgeWidth: Double = DisplayOptions.defaultFeatureEdgeWidth,
+                meshEdgesWhileMoving: EdgeHiding = .automatic, featureEdgesWhileMoving: EdgeHiding = .automatic) {
         self.faces = faces
         self.meshEdges = meshEdges
         self.featureEdges = featureEdges
         self.meshEdgeWidth = meshEdgeWidth
-        self.hidesMeshEdgesWhileMoving = hidesMeshEdgesWhileMoving
+        self.featureEdgeWidth = featureEdgeWidth
+        self.meshEdgesWhileMoving = meshEdgesWhileMoving
+        self.featureEdgesWhileMoving = featureEdgesWhileMoving
     }
 
-    /// Feature edge width, points.
-    public static let featureEdgeWidth = 1.5
+    /// Thin dark lines, as in the Python app (Lessons §4).
+    public static let defaultMeshEdgeWidth = 0.5
+    public static let defaultFeatureEdgeWidth = 1.0
+    public static let defaultFullWidthModelSize = 500.0
+    /// How dark edges drawn on faces are: 0 the face's color, 1 black.
+    static let meshEdgeDarkness: Float = 0.75
+    static let featureEdgeDarkness: Float = 0.92
     /// Width of a model's lines (DXF lines, 2D mesh boundaries), points.
     public static let lineWidth = 1.5
+
+    /// Auto hides edges while moving from these sizes on (drawn triangles, drawn feature edges),
+    /// measured at full Retina size (Lessons §4): from 1 M triangles frames can miss 60 Hz; feature
+    /// edges cost ~10 ms per million, so from 300 k they take a fifth of a 60 Hz frame.
+    public static let autoHideMeshEdgeTriangles = 1_000_000
+    public static let autoHideFeatureEdges = 300_000
+
+    /// Edge half width in pixels: `width` points while the model is `fullWidthModelSize` or more on
+    /// screen, proportionally thinner below, never under one pixel (or `width`, if thinner).
+    func edgeHalfWidth(_ width: Double, modelSize: Double, pixelsPerPoint: Double) -> Float {
+        let full = width * 0.5 * pixelsPerPoint
+        guard fullWidthModelSize > 0 else { return Float(full) }
+        return Float(max(full * min(modelSize / fullWidthModelSize, 1), min(full, 0.5)))
+    }
+}
+
+/// Whether a kind of edge hides while the camera moves.
+public enum EdgeHiding: String, Sendable, CaseIterable {
+    /// Only on models big enough to slow the frames (`DisplayOptions.autoHide…`).
+    case automatic
+    case always
+    case never
+
+    func hides(count: Int, threshold: Int) -> Bool {
+        switch self {
+        case .automatic: count >= threshold
+        case .always: true
+        case .never: false
+        }
+    }
 }
 
 /// A model's feature edges as Metal buffers (wrapping the arrays, no copy).
@@ -65,11 +109,23 @@ extension MeshRenderer {
     /// Whether the feature edges are ready to draw (a CAD model's face borders always are).
     public var hasFeatureEdges: Bool { featureEdges != nil || mesh?.model.cad != nil }
 
-    /// Mesh edges right now: hidden while moving if the option says so, unless nothing else
-    /// would show the model.
-    var meshEdgesVisible: Bool {
-        guard display.meshEdges else { return false }
-        guard isMoving && display.hidesMeshEdgesWhileMoving else { return true }
-        return !display.faces && !(display.featureEdges && hasFeatureEdges)
+    /// Which edges are drawn: while moving, those the options hide are left out, unless that
+    /// would leave nothing on screen (faces off), then feature edges stay (or mesh edges).
+    func edgesShown(moving: Bool) -> (mesh: Bool, feature: Bool) {
+        let mesh = display.meshEdges, feature = display.featureEdges && hasFeatureEdges
+        guard moving else { return (mesh, feature) }
+        let meshStays = mesh && !display.meshEdgesWhileMoving.hides(
+            count: drawnTriangles, threshold: DisplayOptions.autoHideMeshEdgeTriangles)
+        let featureStays = feature && !display.featureEdgesWhileMoving.hides(
+            count: drawnFeatureEdges, threshold: DisplayOptions.autoHideFeatureEdges)
+        if !display.faces && !meshStays && !featureStays { return (mesh && !feature, feature) }
+        return (meshStays, featureStays)
+    }
+
+    var meshEdgesVisible: Bool { edgesShown(moving: isMoving).mesh }
+
+    /// The visible parts' diagonal on screen, in points (at the target's depth in perspective).
+    func modelSizeOnScreen(_ geometry: ViewportGeometry) -> Double {
+        visibleDiagonal / (2 * camera.halfHeight) * geometry.visibleHeight
     }
 }

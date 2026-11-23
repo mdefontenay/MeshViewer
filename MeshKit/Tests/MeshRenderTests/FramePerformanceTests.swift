@@ -11,14 +11,16 @@ import Testing
 struct FramePerformanceTests {
     static let width = 2560, height = 1664
 
-    @Test(arguments: [false, true])
-    func orbitTenMillionTriangles(meshEdges: Bool) throws {
+    @Test(arguments: [false, true], [RenderContext.sampleCount, 1])
+    func orbitTenMillionTriangles(meshEdges: Bool, sampleCount: Int) throws {
+        guard sampleCount > 1 || !meshEdges else { return } // anti-aliasing off: one case is enough
         let context = try #require(RenderContext.shared)
         let model = try MeshFileReader.read(TestMeshes.torusSTL(triangles: 10_000_000))
         let renderer = MeshRenderer(context: context)
         renderer.show(try GPUMesh(model: model, context: context))
         renderer.display.meshEdges = meshEdges
-        let offscreen = try Offscreen(context: context, width: Self.width, height: Self.height, readable: false)
+        let offscreen = try Offscreen(context: context, width: Self.width, height: Self.height, readable: false,
+                                      sampleCount: sampleCount)
 
         var gpu: [Double] = [], cpu: [Double] = []
         for frame in 0..<40 {
@@ -33,7 +35,7 @@ struct FramePerformanceTests {
             if frame >= 5 { gpu.append((commands.gpuEndTime - commands.gpuStartTime) * 1000) } // after warm-up
         }
         let (gpuMedian, gpuWorst, cpuMedian) = (Self.median(gpu), gpu.max() ?? 0, Self.median(cpu))
-        print("Frame, 10 M triangles, \(Self.width)×\(Self.height) 4× MSAA, edges \(meshEdges ? "on" : "off"): GPU median \(Self.format(gpuMedian)) ms, worst \(Self.format(gpuWorst)) ms; CPU encode median \(Self.format(cpuMedian)) ms")
+        print("Frame, 10 M triangles, \(Self.width)×\(Self.height) \(sampleCount)× MSAA, edges \(meshEdges ? "on" : "off"): GPU median \(Self.format(gpuMedian)) ms, worst \(Self.format(gpuWorst)) ms; CPU encode median \(Self.format(cpuMedian)) ms")
         #expect(gpuMedian < 1000.0 / 60) // the built-in display runs at 60 Hz
         #expect(cpuMedian < 1)
     }
@@ -101,6 +103,43 @@ struct FramePerformanceTests {
             print("\(name), 1 M triangles + 500 k feature edges: toggle \(Self.format(Self.median(updates))) ms, frame \(Self.format(Self.median(frames))) ms (medians of 10)")
             #expect(Self.median(updates) < 0.5) // nothing rebuilt: the change is in the next frame
         }
+    }
+
+    /// Where Auto starts hiding edges while moving (`DisplayOptions.autoHide…`): GPU frame time
+    /// with faces only, with mesh edges, with feature edges, at full display size on Retina
+    /// (2560 × 1664 pixels, 1280 × 832 points, default widths), for growing models. Smooth tori
+    /// (few feature edges) for mesh edges, faceted ones (an edge per two triangles) for feature edges.
+    @Test(arguments: [false, true], [250_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000])
+    func autoHideThresholds(faceted: Bool, triangles: Int) throws {
+        guard !faceted || triangles <= 4_000_000 else { return } // 8 M slivers: past what the GPU times reliably
+        let context = try #require(RenderContext.shared)
+        let url = faceted ? try TestMeshes.facetedTorusSTL(triangles: triangles) : try TestMeshes.torusSTL(triangles: triangles)
+        let model = try MeshFileReader.read(url)
+        let renderer = MeshRenderer(context: context)
+        renderer.show(try GPUMesh(model: model, context: context))
+        let edges = try FeatureEdges.compute(model)
+        renderer.setFeatureEdges(edges, for: model)
+        let offscreen = try Offscreen(context: context, width: Self.width, height: Self.height, readable: false, scale: 2)
+        try offscreen.render(renderer)
+        func frame(_ display: DisplayOptions) throws -> Double {
+            renderer.display = display
+            var gpu: [Double] = []
+            for i in 0..<14 {
+                var camera = renderer.camera
+                camera.orbit(dx: 6, dy: 1)
+                renderer.setCamera(camera)
+                let (commands, _) = try offscreen.render(renderer)
+                if i >= 4 { gpu.append((commands.gpuEndTime - commands.gpuStartTime) * 1000) }
+            }
+            return Self.median(gpu)
+        }
+        let faces = try frame(DisplayOptions())
+        let mesh = try frame(DisplayOptions(meshEdges: true))
+        let feature = try frame(DisplayOptions(featureEdges: true))
+        print("Auto threshold, \(faceted ? "faceted" : "smooth") torus, \(triangles) triangles, \(edges.count) feature edges: GPU faces \(Self.format(faces)) ms, + mesh edges \(Self.format(mesh)) ms, + feature edges \(Self.format(feature)) ms")
+        // Below the thresholds, frames with the edges fit 60 Hz.
+        if triangles < DisplayOptions.autoHideMeshEdgeTriangles { #expect(mesh < 1000.0 / 60) }
+        if edges.count < DisplayOptions.autoHideFeatureEdges { #expect(feature < 1000.0 / 60) }
     }
 
     /// A pick reads one pixel of the last frame: request to answer on the main actor.

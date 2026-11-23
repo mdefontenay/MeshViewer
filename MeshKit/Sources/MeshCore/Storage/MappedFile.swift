@@ -7,6 +7,9 @@ public final class MappedFile: @unchecked Sendable {
     public let url: URL
     public let bytes: UnsafeRawBufferPointer
     private let mappedLength: Int
+    /// Kept open so `isUnchanged` can check the file itself, wherever it has moved.
+    private let descriptor: Int32
+    private let modified: timespec
 
     /// - Parameter readAhead: ask the kernel to read the whole file ahead. Pass false for formats
     ///   that skip most of the file (UGRID volume cells) and call `prefetch(_:)` for the part needed.
@@ -14,10 +17,13 @@ public final class MappedFile: @unchecked Sendable {
         self.url = url
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { throw MeshReadError.cannotOpen(errno: errno) }
-        defer { close(fd) }
-
         var info = stat()
-        guard fstat(fd, &info) == 0 else { throw MeshReadError.cannotOpen(errno: errno) }
+        guard fstat(fd, &info) == 0 else {
+            close(fd)
+            throw MeshReadError.cannotOpen(errno: errno)
+        }
+        descriptor = fd
+        modified = info.st_mtimespec
         let size = Int(info.st_size)
         guard size > 0 else {
             bytes = UnsafeRawBufferPointer(start: nil, count: 0)
@@ -25,7 +31,9 @@ public final class MappedFile: @unchecked Sendable {
             return
         }
         guard let memory = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0), memory != MAP_FAILED else {
-            throw MeshReadError.cannotOpen(errno: errno)
+            let code = errno
+            close(fd)
+            throw MeshReadError.cannotOpen(errno: code)
         }
         // Readers mostly stream through the file once; ask the kernel to read ahead.
         if readAhead {
@@ -40,6 +48,17 @@ public final class MappedFile: @unchecked Sendable {
         if let base = bytes.baseAddress, mappedLength > 0 {
             munmap(UnsafeMutableRawPointer(mutating: base), mappedLength)
         }
+        close(descriptor)
+    }
+
+    /// False if the file was written to since it was mapped. Reading a mapped page past a new,
+    /// shorter end crashes (SIGBUS), so readers that come back later (volume cells) check first
+    /// (Lessons §2). A file replaced by a new one (a save) leaves this mapping intact.
+    public var isUnchanged: Bool {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return false }
+        return Int(info.st_size) == mappedLength && info.st_mtimespec.tv_sec == modified.tv_sec
+            && info.st_mtimespec.tv_nsec == modified.tv_nsec
     }
 
     public var count: Int { bytes.count }

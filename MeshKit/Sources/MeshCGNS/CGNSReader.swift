@@ -4,7 +4,7 @@ import MeshHDF5
 
 /// CGNS files (HDF5): the boundary surfaces of unstructured zones, one part per boundary
 /// condition (or face section), grouped by zone when there are several (DESIGN.md §5.5).
-/// Volume cells aren't read; their count comes from the zones' headers.
+/// Volume cells are read on first use (`CGNSCells`); their count comes from the zones' headers.
 public enum CGNSReader {
     /// Runs on the calling thread and uses all cores; call it off the main actor.
     public static func read(_ url: URL) throws -> MeshModel {
@@ -82,12 +82,16 @@ public enum CGNSReader {
         let info = VolumeMeshInfo(formatName: "CGNS", nodeCount: nodeCount, cellCount: zones.reduce(0) { $0 + $1.cellCount },
                                   boundaryFaceCount: triangles.faceCount)
         let owners = zones.flatMap { [$0.x.owner, $0.y.owner, $0.z.owner].compactMap { $0 } }
-        let model = try SurfaceBuilder.buildBlocks(
+        var model = try SurfaceBuilder.buildBlocks(
             BlockCorners(blocks: zones.map(\.geometry), nodeBases: nodeBases, corners: triangles.corners, owners: owners),
             partNames: surface.parts.map(\.name), runs: triangles.runs,
             partAssemblies: surface.parts.map { zoneAssembly[$0.zone] }, assemblies: assemblies,
             volumeInfo: info, triangleFlags: triangles.flags)
         mark("surface")
+        if CGNSCells.present(in: zones, faces: faces) {
+            // The cells are read on first use, from the same HDF5 file and mapping (`CGNSCells`).
+            model = model.withVolumeCells { origin in try CGNSCells.read(hdf5, file, origin: origin) }
+        }
 
         let arrays = zones.flatMap { [$0.x, $0.y, $0.z] } + faces.map(\.connectivity)
         let mapped = arrays.filter { !$0.viaHDF5 }.reduce(0) { $0 + $1.byteCount }

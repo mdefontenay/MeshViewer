@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The inspector on the right, with its three tabs. View: Meshing Control for CAD files.
+/// The inspector on the right, with its three tabs. View: the selection, Section.
 struct InspectorView: View {
     enum Tab: Hashable, CaseIterable {
         case view, measure, analyze
@@ -16,6 +16,7 @@ struct InspectorView: View {
 
     @Binding var tab: Tab
     let document: MeshDocument
+    let model: WindowModel
     /// A CAD drawing has nothing to analyze: no Analyze tab.
     var isDrawing = false
     @Namespace private var activePill
@@ -23,13 +24,25 @@ struct InspectorView: View {
     var body: some View {
         VStack(spacing: 0) {
             tabBar
-            if tab == .view, document.loaded?.cadFile != nil {
-                MeshingControlView(document: document)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+            // Scrolls rather than grows: content taller than the window would make the panels
+            // taller than it, and the whole window's layout (sidebar, 3D view) would move down.
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    if tab == .view, let meshModel = document.loaded?.model {
+                        SelectionInspector(model: model, meshModel: meshModel)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                    }
+                    if tab == .view, !isDrawing, document.loaded != nil {
+                        SectionInspector(section: model.section)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                    }
+                }
             }
-            Spacer()
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var tabBar: some View {

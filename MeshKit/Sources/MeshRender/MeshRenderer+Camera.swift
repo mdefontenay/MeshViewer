@@ -78,6 +78,12 @@ extension MeshRenderer {
         requestFrame()
     }
 
+    /// The projection a new window starts with: no Undo step, framed at the first frame as usual.
+    public func setInitialProjection(_ projection: Camera.Projection) {
+        guard viewPlane == nil else { return }
+        camera.setProjection(projection)
+    }
+
     public func setProjection(_ projection: Camera.Projection) {
         guard viewPlane == nil, projection != camera.projection else { return }
         change(.projection(projection)) { $0.setProjection(projection) }
@@ -102,9 +108,13 @@ extension MeshRenderer {
         }
     }
 
-    /// A drag or a pinch: its changes are one Undo step, however long it lasts.
+    /// A drag or a pinch: its changes are one Undo step, however long it lasts, and edges that
+    /// hide while moving stay hidden until it ends (even if the fingers pause).
     public func beginGesture() { isInGesture = true }
-    public func endGesture() { isInGesture = false }
+    public func endGesture() {
+        isInGesture = false
+        if isMoving { motionEnd = .now + Self.edgesDelay }
+    }
 
     private func change(_ kind: CameraChange, _ body: (inout Camera) -> Void) {
         onCameraChange?(kind, camera)
@@ -117,17 +127,31 @@ extension MeshRenderer {
         }
     }
 
-    /// A continuous move: draw, hide mesh edges until the camera has been still for `edgesDelay`.
+    /// A continuous move (drag, pinch, scroll, wheel): draw, and hide the edges the options hide
+    /// until the camera has been still for `edgesDelay`. One task waits for the end, however many
+    /// events come; edges come back once, in one frame.
     private func cameraMoved() {
+        motionEnd = .now + Self.edgesDelay
         isMoving = true
-        motionGeneration += 1
-        let generation = motionGeneration
         requestFrame()
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.edgesDelay)
-            guard let self, generation == self.motionGeneration else { return }
-            self.isMoving = false
-            if self.display.meshEdges { self.requestFrame() } // otherwise the last frame is already right
+        guard motionTask == nil else { return }
+        motionTask = Task { @MainActor [weak self] in
+            while let wait = self?.timeUntilStill, wait > .zero {
+                try? await Task.sleep(for: wait)
+            }
+            self?.cameraStopped()
         }
+    }
+
+    /// How long until the camera counts as stopped (a gesture in progress: check again later).
+    private var timeUntilStill: Duration {
+        isInGesture ? Self.edgesDelay : motionEnd - .now
+    }
+
+    private func cameraStopped() {
+        let hidden = edgesShown(moving: true) != edgesShown(moving: false)
+        isMoving = false
+        motionTask = nil
+        if hidden { requestFrame() } // otherwise the last frame is already right
     }
 }

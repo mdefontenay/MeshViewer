@@ -11,6 +11,8 @@ import SwiftUI
 final class WindowModel {
     let viewport: ViewportController
     let parts = PartsController()
+    let selection = SelectionController()
+    let section = SectionController()
     let partsList = PartsListModel()
     var showsSidebar = true
     var showsInspector = true
@@ -22,6 +24,8 @@ final class WindowModel {
     @ObservationIgnored var undoManager: UndoManager? {
         didSet {
             parts.undoManager = undoManager
+            selection.undoManager = undoManager
+            section.undoManager = undoManager
             viewport.history.undoManager = undoManager
         }
     }
@@ -30,15 +34,28 @@ final class WindowModel {
     @ObservationIgnored private var featureEdgeTask: Task<Void, Never>?
     @ObservationIgnored private var planeTask: Task<Void, Never>?
     @ObservationIgnored private var volumeTask: Task<Void, Never>?
+    /// Hovering: one pick at a time; the latest pointer position waits for it.
+    @ObservationIgnored private var isHoverPicking = false
+    @ObservationIgnored private var pendingHover: CGPoint??
 
     init(viewport: ViewportController = ViewportController()) {
         self.viewport = viewport
         parts.onStateChange = { [weak self] state, action in
-            self?.viewport.renderer?.markInteraction(action)
-            self?.viewport.renderer?.setPartStates(hidden: state.hidden, selected: state.selection,
-                                                   hiddenFaces: state.hiddenFaces)
+            guard let self else { return }
+            viewport.renderer?.markInteraction(action)
+            viewport.renderer?.setPartStates(hidden: state.hidden, selected: state.selection,
+                                             hiddenFaces: state.hiddenFaces)
+            // Parts selected (sidebar, Select All, Undo): the tool goes back to Part mode.
+            if !state.selection.isEmpty { selection.leaveForParts() }
         }
         parts.onUndoStep = { [weak self] in self?.viewport.history.reset() }
+        selection.onUndoStep = { [weak self] in self?.viewport.history.reset() }
+        section.renderer = viewport.renderer
+        section.onUndoStep = { [weak self] in self?.viewport.history.reset() }
+        selection.onChange = { [weak self] in
+            guard let self else { return }
+            viewport.renderer?.setHighlights(selected: selection.elements, hovered: selection.hovered, aids: selection.aids)
+        }
     }
 
     /// A newly read file: its parts, all visible, nothing selected, nothing to undo. The same
@@ -46,6 +63,9 @@ final class WindowModel {
     func load(_ mesh: GPUMesh?, isRemesh: Bool = false, cadFile: CADFile? = nil) {
         guard let mesh, mesh !== loadedMesh else { return }
         loadedMesh = mesh
+        selection.load(mesh.model)
+        // A file meshed again (STEP) keeps its section; a new file starts without one.
+        if !isRemesh { section.load(mesh.model, isFlat: ViewPlane.axisAligned(mesh.model) != nil) }
         if isRemesh, parts.parts.count == mesh.model.parts.count {
             parts.replaceParts(mesh.model.parts) // names and volumes stay
             return
@@ -74,6 +94,7 @@ final class WindowModel {
                 let normal = await Self.plane(of: model)
                 guard let normal, !Task.isCancelled else { return }
                 self?.viewport.setPlane(normal)
+                self?.section.setFlat()
             }
         }
     }
@@ -92,6 +113,11 @@ final class WindowModel {
             let edges = await Self.featureEdges(of: model)
             guard let edges, !Task.isCancelled else { return }
             self?.viewport.renderer?.setFeatureEdges(edges, for: model)
+            // Section fill: closed parts get their own stencil bits; a CFD file's boundaries are
+            // patches of one domain (each open), so they share one.
+            self?.viewport.renderer?.setFillGroups(FillGroups.assign(bounds: model.parts.map(\.bounds),
+                                                                     closed: model.volumeInfo == nil ? edges.closedParts : []))
+            self?.selection.setFeatureEdges(edges, for: model)
             let volumes = await Self.volumes(of: model, closedParts: edges.closedParts)
             guard !Task.isCancelled else { return }
             self?.parts.setVolumes(volumes)
@@ -111,6 +137,9 @@ final class WindowModel {
             guard let volumes = try? await file.partVolumes(model), !Task.isCancelled else { return }
             Diagnostics.log.info("Part volumes: \(volumes.count) parts in \(Int((ContinuousClock.now - start) / .milliseconds(1))) ms")
             self?.parts.setVolumes(volumes)
+            // Section fill: each solid (it has a volume) its own stencil bit where possible.
+            self?.viewport.renderer?.setFillGroups(FillGroups.assign(bounds: model.parts.map(\.bounds),
+                                                                     closed: volumes.map { $0 != nil }))
         }
     }
 
@@ -155,12 +184,70 @@ final class WindowModel {
         return String(localized: "Zoom To \(ids.count) Parts")
     }
 
+    // MARK: - Selection tool
+
+    /// Elements of another kind: parts are deselected first (one selection at a time).
+    func setSelectionMode(_ mode: SelectionMode?) {
+        if let mode, mode != .part, !parts.selection.isEmpty { parts.deselectAll() }
+        selection.setMode(mode)
+    }
+
+    /// The toolbar and menu items: choosing the active mode again turns the tool off.
+    func toggleSelectionMode(_ mode: SelectionMode) {
+        setSelectionMode(selection.mode == mode ? nil : mode)
+    }
+
+    var hasSelection: Bool { !parts.selection.isEmpty || !selection.elements.isEmpty }
+
+    /// Deselect All, Esc, a click on nothing.
+    func deselectAll() {
+        parts.deselectAll()
+        selection.clear()
+    }
+
     // MARK: - The 3D view's clicks
 
-    /// A click on the 3D view: select the part under the pointer (⌘ or ⇧ adds or removes it).
+    /// A click on the 3D view: select what the mode picks under the pointer (⌘ or ⇧ adds or removes it).
     func click(at point: CGPoint, extending: Bool) {
-        viewport.renderer?.pick(atViewPoint: point) { [weak self] pick in
-            self?.parts.click(part: pick?.part, extending: extending)
+        guard let renderer = viewport.renderer else { return }
+        guard let mode = selection.mode else { return }
+        guard mode != .part else {
+            renderer.pick(atViewPoint: point) { [weak self] pick in
+                self?.parts.click(part: pick?.part, extending: extending)
+            }
+            return
+        }
+        renderer.pickElement(mode, atViewPoint: point, aids: selection.aids) { [weak self] element in
+            guard let self, selection.mode == mode else { return }
+            selection.click(element, extending: extending)
+        }
+    }
+
+    /// The pointer moved over the 3D view (nil: it left, or the camera moves): highlight what a
+    /// click would select. One pick at a time, the latest position next.
+    func hover(at point: CGPoint?) {
+        guard let renderer = viewport.renderer else { return }
+        guard let mode = selection.mode else {
+            selection.hover(nil)
+            return
+        }
+        guard !isHoverPicking else {
+            pendingHover = .some(point)
+            return
+        }
+        guard let point, !renderer.isCameraMoving else {
+            selection.hover(nil)
+            return
+        }
+        isHoverPicking = true
+        renderer.pickElement(mode, atViewPoint: point, aids: selection.aids) { [weak self] element in
+            guard let self else { return }
+            isHoverPicking = false
+            if selection.mode == mode { selection.hover(element) }
+            if let next = pendingHover {
+                pendingHover = nil
+                hover(at: next)
+            }
         }
     }
 

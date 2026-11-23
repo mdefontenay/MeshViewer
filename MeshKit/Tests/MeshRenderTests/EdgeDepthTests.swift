@@ -24,6 +24,15 @@ struct EdgeDepthTests {
         return try TestModels.read("edge-depth.obj", text)
     }
 
+    /// The widths these tests were measured with (1.5 pt feature edges, 1 pt mesh edges, never
+    /// thinner): they test the depth bias, not the widths (EdgeWidthTests).
+    static func display(faces: Bool, meshEdges: Bool = false, featureEdges: Bool) -> DisplayOptions {
+        var display = DisplayOptions(faces: faces, meshEdges: meshEdges, featureEdges: featureEdges,
+                                     meshEdgeWidth: 1, featureEdgeWidth: 1.5)
+        display.fullWidthModelSize = 0
+        return display
+    }
+
     /// Pixels that differ between two images.
     static func differences(_ a: [SIMD4<UInt8>], _ b: [SIMD4<UInt8>]) -> Int {
         zip(a, b).filter { p, q in (0..<3).contains { abs(Int(p[$0]) - Int(q[$0])) > 8 } }.count
@@ -42,30 +51,30 @@ struct EdgeDepthTests {
         let corner = SIMD3(0.5, 0.5, 0) - model.origin
         renderer.setCamera(Camera(target: corner, yaw: -.pi / 2, pitch: .pi / 2, halfHeight: halfHeight, projection: projection))
 
-        renderer.display = DisplayOptions(faces: true, featureEdges: false)
+        renderer.display = Self.display(faces: true, featureEdges: false)
         try offscreen.render(renderer)
         let plain = offscreen.pixels()
-        renderer.display = DisplayOptions(faces: true, featureEdges: true)
+        renderer.display = Self.display(faces: true, featureEdges: true)
         try offscreen.render(renderer)
         #expect(Self.differences(plain, offscreen.pixels()) == 0, "edges show through the plate")
-        renderer.display = DisplayOptions(faces: true, meshEdges: true, featureEdges: false)
+        renderer.display = Self.display(faces: true, meshEdges: true, featureEdges: false)
         try offscreen.render(renderer)
         let meshEdges = offscreen.pixels()
-        renderer.display = DisplayOptions(faces: true, meshEdges: true, featureEdges: true)
+        renderer.display = Self.display(faces: true, meshEdges: true, featureEdges: true)
         try offscreen.render(renderer)
         #expect(Self.differences(meshEdges, offscreen.pixels()) == 0, "edges show through the plate (mesh edges on)")
         // The cube's mesh edges don't show through either: the same as the plate alone.
-        renderer.display = DisplayOptions(faces: true, meshEdges: true, featureEdges: false)
+        renderer.display = Self.display(faces: true, meshEdges: true, featureEdges: false)
         renderer.setPartStates(hidden: [1], selected: [])
         try offscreen.render(renderer)
         #expect(Self.differences(meshEdges, offscreen.pixels()) == 0, "mesh edges show through the plate")
 
         // Without the plate, the same edges are drawn over the cube's faces.
         renderer.setPartStates(hidden: [0], selected: [])
-        renderer.display = DisplayOptions(faces: true, featureEdges: false)
+        renderer.display = Self.display(faces: true, featureEdges: false)
         try offscreen.render(renderer)
         let cube = offscreen.pixels()
-        renderer.display = DisplayOptions(faces: true, featureEdges: true)
+        renderer.display = Self.display(faces: true, featureEdges: true)
         try offscreen.render(renderer)
         #expect(Self.differences(cube, offscreen.pixels()) > 200, "edges hidden by their own faces")
     }
@@ -84,10 +93,10 @@ struct EdgeDepthTests {
         // Low over the cube, toward its top corner: the top face is seen at ~10°.
         let corner = SIMD3(0.5, 0.5, -0.002) - model.origin
         renderer.setCamera(Camera(target: corner, yaw: 0.3, pitch: 0.17, halfHeight: halfHeight, projection: projection))
-        renderer.display = DisplayOptions(faces: true, featureEdges: false)
+        renderer.display = Self.display(faces: true, featureEdges: false)
         try offscreen.render(renderer)
         let faces = offscreen.pixels()
-        renderer.display = DisplayOptions(faces: true, featureEdges: true)
+        renderer.display = Self.display(faces: true, featureEdges: true)
         try offscreen.render(renderer)
         let drawn = Self.differences(faces, offscreen.pixels())
         // Measured with the edges pulled toward the eye, which kept their full width: 953, 631

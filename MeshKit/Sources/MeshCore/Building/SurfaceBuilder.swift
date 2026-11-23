@@ -26,7 +26,7 @@ package enum SurfaceBuilder {
     package static func build<Source: CornerPositions>(
         _ source: Source, partNames: [String], runs: [PartRun],
         partAssemblies: [Int?] = [], assemblies: [PartAssembly] = [], volumeInfo: VolumeMeshInfo? = nil,
-        triangleFlags: SharedArray<UInt8>? = nil
+        triangleFlags: SharedArray<UInt8>? = nil, pieceStarts: [Int] = []
     ) throws -> MeshModel {
         let cornerCount = source.cornerCount
         guard cornerCount >= 3 else { throw MeshReadError.noTriangles }
@@ -130,7 +130,7 @@ package enum SurfaceBuilder {
             bounds: BoundingBox(min: box.min - center, max: box.max - center),
             positions: positions, vertexNodes: vertexNodes, normals: normals,
             indices: indices, triangleParts: table.triangleParts, triangleRuns: table.runs, parts: parts, assemblies: assemblies,
-            volumeInfo: volumeInfo)
+            volumeInfo: volumeInfo, pieceStarts: pieceStarts)
     }
 
     // MARK: - Steps

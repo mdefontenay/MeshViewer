@@ -62,11 +62,12 @@ public enum TestMeshes {
     }
 
     /// A box of `n × n × n` hexahedra as a little-endian Float64 UGRID (`.lb8.ugrid`): six boundaries
-    /// (tags 1…6, quads). The cell block is left as a sparse hole: readers must never touch it.
-    public static func hexBoxUGRID(cellsPerSide n: Int) throws -> URL {
+    /// (tags 1…6, quads). The cell block is left as a sparse hole (opening must never touch it),
+    /// unless `cells` asks for the real hexahedra.
+    public static func hexBoxUGRID(cellsPerSide n: Int, cells: Bool = false) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: "MeshViewerPerf")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appending(path: "box-\(n).lb8.ugrid")
+        let url = folder.appending(path: "box-\(n)\(cells ? "-cells" : "").lb8.ugrid")
         if FileManager.default.fileExists(atPath: url.path) { return url }
 
         let side = n + 1
@@ -105,7 +106,23 @@ public enum TestMeshes {
         for (_, corners) in quads { for c in corners { chunk.append(contentsOf: littleEndianBytes(c)) } }
         for (tag, _) in quads { chunk.append(contentsOf: littleEndianBytes(tag)) }
         try handle.write(contentsOf: chunk)
-        try handle.truncate(atOffset: UInt64(try handle.offset()) + UInt64(cellCount) * 32) // the cells: a hole
+        guard cells else {
+            try handle.truncate(atOffset: UInt64(try handle.offset()) + UInt64(cellCount) * 32) // the cells: a hole
+            return url
+        }
+        // One layer of hexahedra at a time, little-endian like the machine.
+        let corners = [0, 1, 1 + side, side, side * side, 1 + side * side, 1 + side + side * side, side + side * side]
+        var layer = [UInt32](repeating: 0, count: n * n * 8)
+        for k in 0..<n {
+            var w = 0
+            for j in 0..<n {
+                for i in 0..<n {
+                    let first = Int(node(i, j, k))
+                    for c in corners { layer[w] = UInt32(first + c); w += 1 }
+                }
+            }
+            try layer.withUnsafeBytes { try handle.write(contentsOf: Data($0)) }
+        }
         return url
     }
 

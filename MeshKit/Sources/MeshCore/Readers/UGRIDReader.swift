@@ -1,8 +1,8 @@
 import Foundation
 
-/// AFLR3 / FUN3D UGRID volume meshes. Only the boundary is read (DESIGN.md §5.4): the node
-/// coordinates and boundary faces are used straight from the mapped file, the volume cells
-/// (most of the file) are never touched. Each boundary tag is a part, named from the `.mapbc` file.
+/// AFLR3 / FUN3D UGRID volume meshes. Only the boundary is read at first (DESIGN.md §5.4): the
+/// node coordinates and boundary faces are used straight from the mapped file; the volume cells
+/// (most of the file) are read on first use (`UGRIDCells`). Each boundary tag is a part, named from the `.mapbc` file.
 ///
 /// File layout (all integers 32 bits): 7 counts (nodes, triangles, quads, tets, pyramids, prisms,
 /// hexahedra), the nodes (x y z each, Float64 or Float32), the triangles (3 one-based node
@@ -32,7 +32,12 @@ enum UGRIDReader {
         // Only the nodes and boundary faces: they're the start of the file, the cells follow.
         file.prefetch(first: layout.cellsOffset)
         let names = boundaryNames(for: url)
-        return try build(file, layout, names: names)
+        let model = try build(file, layout, names: names)
+        guard layout.cellCount > 0 else { return model }
+        // The cells are read on first use, from the same mapping (DESIGN.md §5.4).
+        var zone = url.deletingPathExtension().lastPathComponent
+        if variant(of: url) != nil, let dot = zone.lastIndex(of: ".") { zone = String(zone[..<dot]) }
+        return model.withVolumeCells { [zone] origin in try Self.cells(file, layout, origin: origin, zoneName: zone) }
     }
 
     // MARK: - Header

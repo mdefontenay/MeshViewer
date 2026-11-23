@@ -55,9 +55,9 @@ let package = Package(
         // SwiftUI: document, window, sidebar, viewport, inspector.
         .target(name: "MeshUI", dependencies: ["MeshCore", "MeshRender", "MeshCAD", "MeshHDF5", "MeshCGNS"]),
         // Generators for large test files, shared by the test targets.
-        .target(name: "MeshTestSupport", path: "Tests/MeshTestSupport"),
+        .target(name: "MeshTestSupport", dependencies: ["MeshCore"], path: "Tests/MeshTestSupport"),
         .testTarget(name: "MeshCoreTests", dependencies: ["MeshCore", "MeshTestSupport"]),
-        .testTarget(name: "MeshRenderTests", dependencies: ["MeshRender", "MeshShaderTypes", "MeshTestSupport", "MeshCAD", "MeshCADTestSupport"]),
+        .testTarget(name: "MeshRenderTests", dependencies: ["MeshRender", "MeshShaderTypes", "MeshTestSupport", "MeshCAD", "MeshCADTestSupport", "MeshCGNS"]),
         .testTarget(name: "MeshUITests", dependencies: ["MeshUI", "MeshCAD", "MeshCADTestSupport", "MeshTestSupport"]),
         // Writes STEP test files with OpenCASCADE (C++, for the tests only).
         .target(

@@ -24,6 +24,10 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
     case structuredCGNS
     case invalidCGNS(String)
     case noBoundaryFaces
+    /// Volume cells (read on first use) whose description doesn't hold together.
+    case invalidCells
+    /// The file changed since it was opened, so its cells can't be read.
+    case fileChanged
     /// `.msh` files (Fluent, Gmsh).
     case unknownMSH
     case fluentCaseFile
@@ -75,6 +79,10 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
             String(localized: "The file isn’t a valid CGNS file: \(detail)")
         case .noBoundaryFaces:
             String(localized: "The file has no boundary faces to show: its zones contain only volume cells.")
+        case .invalidCells:
+            String(localized: "The file’s volume cells are invalid: a cell has the wrong number of corners or faces.")
+        case .fileChanged:
+            String(localized: "The file changed since it was opened. Close it and open it again to see its volume cells.")
         case .unknownMSH:
             String(localized: "This .msh file is neither a Fluent mesh nor a Gmsh mesh.")
         case .fluentCaseFile:
