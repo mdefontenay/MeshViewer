@@ -15,7 +15,13 @@ import QuartzCore
 public final class MeshRenderer: NSObject, MTKViewDelegate {
     public let context: RenderContext
     public private(set) var mesh: GPUMesh?
-    public internal(set) var camera = Camera(yaw: Camera.isometricYaw, pitch: Camera.isometricPitch)
+    public internal(set) var camera = Camera(yaw: Camera.isometricYaw, pitch: Camera.isometricPitch) {
+        didSet { CameraTrace.shared?.camera(camera, writer: cameraWriter, scene: sceneBounds) }
+    }
+    /// Which code changes the camera next, for the camera trace (CameraTrace.swift).
+    var cameraWriter = "other"
+    /// At most one frame on the GPU (FrameGate.swift).
+    var frameGate = FrameGate()
     /// Free by default; a turntable (around Z) can be offered later in Settings.
     public var orbitStyle = Camera.OrbitStyle.free
     /// 2D models: the normal of the plane the camera looks straight at (set by `setViewPlane`).
@@ -54,7 +60,7 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
 
     weak var view: MTKView?
     /// When the open started, to log the time to the first image once.
-    private var openStart: ContinuousClock.Instant?
+    var openStart: ContinuousClock.Instant?
     /// The camera is fitted at the first frame that knows the view's shape.
     var needsFit = true
     /// The camera moved less than `edgesDelay` ago, or a drag or pinch is in progress.
@@ -62,15 +68,17 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
     /// The same, for the selection tool (no hover highlight while moving).
     public var isCameraMoving: Bool { isMoving }
     /// When the camera will count as stopped, and the one task waiting for it.
-    var motionEnd = ContinuousClock.now
+    var motionEnd = Duration.zero
     var motionTask: Task<Void, Never>?
+    /// The time edge hiding waits on: real time, or a test's own (`MotionClock`).
+    public var motionClock: any MotionClock = SystemMotionClock()
 
     // Parts (see MeshRenderer+Parts.swift).
     public internal(set) var hiddenParts: Set<Int> = []
     public internal(set) var selectedParts: Set<Int> = []
     /// CAD models: hidden faces, by part (each part shows its own copy of its shape's faces).
     public internal(set) var hiddenFaces: [Int: Set<Int>] = [:]
-    /// Meshes: ranges of triangles to draw: visible runs, merged.
+    /// Meshes: ranges of triangles to draw: visible runs, merged (while they share a transform).
     var drawSpans: [TriangleRun] = []
     /// CAD models: one entry per visible part, with its triangles and border segments to draw.
     var placedDraws: [PlacedDraw] = []
@@ -95,17 +103,43 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
     /// Part mode: the part under the pointer, drawn a little lighter.
     var hoveredPart: Int?
     var topologyTriangles: (topology: FeatureTopology, buffer: any MTLBuffer)?
+    // Measure tool (see MeshRenderer+Measure.swift).
+    public internal(set) var measureOverlay: MeasureOverlay?
+    var measureDraws: MeasureDraws?
+    var measureAids: PickAids?
     // Section tool (see MeshRenderer+Section.swift).
-    public internal(set) var section: SectionState?
+    /// The enabled planes (at most `SectionState.limit`, each in its own slot); empty: off.
+    public internal(set) var sections: [SectionState] = []
     public internal(set) var sectionCutter: SectionCutter?
-    /// The plane moved since the last cut: the next frame cuts first.
-    var sectionNeedsCut = false
-    var sectionHandleHovered = false
+    /// The slots whose plane moved since their last cut: the next frame cuts them first.
+    var sectionsNeedingCut: Set<Int> = []
+    /// The slot whose square's border is under the pointer.
+    var hoveredSectionHandle: Int?
     /// The Section fill's stencil bit per part (`FillGroups`), and meshes' visible triangles by bit.
     public internal(set) var fillGroups: [UInt8] = []
-    var fillSpans: [[Range<Int>]] = []
+    var fillSpans: [[TriangleRun]] = []
     /// The visible parts' boxes for the fill's color; nil: made again by the next fill.
     var fillParts: FillParts?
+    /// Cell Quality's colors or bad cells (see MeshRenderer+Quality.swift); nil: off.
+    public internal(set) var quality: QualityDisplay?
+    // Edit tool (see MeshRenderer+Edit.swift).
+    /// Where the parts are shown: the applied edits, per part.
+    public internal(set) var edits = EditTransforms.none
+    var editTransformBuffer: (any MTLBuffer)?
+    var shownTransforms: [simd_float4x4]?
+    var shownBounds: BoundingBox?
+    /// The moved parts' edges where the file has them, faint.
+    public internal(set) var showsOriginalEdges = false
+    // Scene helpers (see MeshRenderer+Helpers.swift): built once per model, and this frame's camera.
+    var sceneHelpers: SceneHelperBuffers?
+    /// The window's unit, for the axis labels and ticks: a change rebuilds the helpers' small
+    /// buffers (labels and grid lines) once; the model's data never change.
+    public var lengthDisplay = LengthDisplay() {
+        didSet { if lengthDisplay != oldValue { requestFrame() } }
+    }
+    /// The last frame's grid walls and axis edges (none: a new model).
+    var axisPlacement: AxisPlacement?
+    var helperFrameUniforms: MVHelperFrame?
     /// An action waiting for its frame, to log the time until that frame is on screen.
     var pendingInteraction: (name: String, start: ContinuousClock.Instant)?
 
@@ -113,6 +147,8 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
     /// Called before each camera change with the camera before it, for Undo.
     public var onCameraChange: ((CameraChange, Camera) -> Void)?
     public internal(set) var isInGesture = false
+    /// The zoom pivot of the current zoom gesture (ZoomFocus.swift).
+    var zoomFocus = ZoomFocus()
 
     public struct Background: Equatable, Sendable {
         public var top: SIMD3<Float>
@@ -158,6 +194,9 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         self.mesh = mesh
         self.openStart = openStart
         featureEdges = nil
+        zoomFocus.reset()
+        sceneHelpers = nil
+        axisPlacement = nil
         // The cut belongs to the old file's cells (a file meshed again has none: STEP).
         if let cutter = sectionCutter, cutter.cells !== mesh?.model.volumeCells?.loaded { sectionCutter = nil }
         // Elements are the old mesh's numbers: the selection tool sets them again.
@@ -165,6 +204,9 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         highlightAids = nil
         selectedHighlight = nil
         hoveredHighlight = nil
+        // Positions are relative to the new model's origin; another file's faces aren't this one's.
+        if !keepingPartStates { measureOverlay?.faces = []; measureOverlay?.hoveredFace = nil }
+        measureDraws = makeMeasureDraws()
         hoveredPart = nil
         topologyTriangles = nil
         if !keepingPartStates {
@@ -173,6 +215,9 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
             hiddenFaces = [:]
             fillGroups = []
         }
+        // A file meshed again keeps its edits (same parts); another one starts with none (the window sets them).
+        if edits.parts.count != (mesh?.model.parts.count ?? 0) { edits = .none }
+        updateEditBuffer()
         updatePartTable()
         // A new mesh is drawn right away when the view can show it, rather than at AppKit's next
         // display pass (~100 ms later in a new window): the first image is what the user waits for.
@@ -219,11 +264,20 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         let frame = encodeScene(encoder, pipelines: pipelines, sampleCount: samples, geometry: geometry, pixelsPerPoint: pixelsPerPoint,
                                 drawableSize: SIMD2(Float(target.width), Float(target.height)))
         if let frame {
-            if section != nil {
+            if !sections.isEmpty {
                 encodeSection(encoder, frame: frame, sampleCount: samples, pixelsPerPoint: pixelsPerPoint)
             }
+            encodeQualityCells(encoder, frame: frame, sampleCount: samples, pixelsPerPoint: pixelsPerPoint)
+            encodeOriginalEdges(encoder, pipelines: mesh?.model.cad != nil ? pipelines.placed : pipelines.mesh,
+                                frame: frame, pixelsPerPoint: pixelsPerPoint)
             encodeHighlights(encoder, pipelines: pipelines.highlight, frame: frame, pixelsPerPoint: pixelsPerPoint)
         }
+        if let mesh, var helperFrame = helperFrameUniforms {
+            encodeHelpersInFront(encoder, pipelines: pipelines.helpers, mesh: mesh, frame: &helperFrame,
+                                 pixelsPerPoint: pixelsPerPoint)
+        }
+        // The Measure tool's points and result, over everything.
+        if let frame { encodeMeasure(encoder, pipelines: pipelines, frame: frame, pixelsPerPoint: pixelsPerPoint) }
         // Copy the part ids out of tile memory.
         encoder.setRenderPipelineState(pipelines.partIDResolve)
         encoder.setTileTexture(partIDs.resolved, index: 0)
@@ -247,14 +301,16 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         encoder.setFragmentBytes(&colors, length: MemoryLayout<MVBackgroundUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
+        helperFrameUniforms = nil
         guard let mesh else { return nil }
         if needsFit {
             needsFit = false
+            cameraWriter = "fit(first frame)"
             camera = Camera(yaw: Camera.isometricYaw, pitch: Camera.isometricPitch, projection: camera.projection)
             if let viewPlane { camera.face(viewPlane) }
             camera.fit(visibleBounds, aspect: geometry.aspect)
         }
-        let bounds = mesh.model.bounds
+        let bounds = modelBounds
         let placed = mesh.model.cad != nil
         let pipelines = placed ? samplePipelines.placed : samplePipelines.mesh
         let lights = camera.lights()
@@ -273,7 +329,14 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
             viewDirection: SIMD4(lights.view, 0), ambient: SIMD4(0.2, 0.2, 0.22, 0),
             edges: SIMD4(meshEdgeHalfWidth, DisplayOptions.meshEdgeDarkness, DisplayOptions.featureEdgeDarkness, 0),
             lines: SIMD4(featureEdgeHalfWidth, display.faces ? 1 : 0, drawableSize.x, drawableSize.y),
-            reserved: .zero, clipPlane: clipPlane())
+            reserved: SIMD4(0, movesParts ? 1 : 0, 0, 0), clipPlanes: clipPlanes())
+        if !display.helpers.isEmpty {
+            var helperFrame = helperFrame(geometry, viewProjection: frame.viewProjection, pixelsPerPoint: pixelsPerPoint,
+                                          drawableSize: drawableSize, ink: helperInk(background))
+            encodeHelpersBehind(encoder, pipelines: samplePipelines.helpers, mesh: mesh, frame: &helperFrame,
+                                pixelsPerPoint: pixelsPerPoint)
+            helperFrameUniforms = helperFrame
+        }
 
         encoder.setDepthStencilState(context.depthTest)
         encoder.setFrontFacing(.counterClockwise)
@@ -282,18 +345,22 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         encoder.setVertexBytes(&frame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
         encoder.setFragmentBuffer(mesh.parts, offset: 0, index: Int(MVBufferParts))
         encoder.setFragmentBytes(&frame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
-        if let transforms = mesh.partTransforms {
-            encoder.setVertexBuffer(transforms, offset: 0, index: Int(MVBufferPartTransforms))
-        }
-        /// CAD models: each part is drawn on its own, through its transform.
+        // Always bound (meshes nothing moved: never read).
+        encoder.setVertexBuffer(partTransformBuffer ?? mesh.parts, offset: 0, index: Int(MVBufferPartTransforms))
+        /// CAD models: each part is drawn on its own, through its transform. Moved meshes: the
+        /// part whose transform a run of triangles uses.
         func setDrawPart(_ part: UInt32) {
             var part = part
             encoder.setVertexBytes(&part, length: 4, index: Int(MVBufferDrawPart))
         }
+        setDrawPart(0)
+        let moves = movesParts
 
         // Faces (with mesh edges drawn on them), or without faces, the mesh edges alone.
-        if display.faces || meshEdgeHalfWidth > 0 {
-            encoder.setRenderPipelineState(display.faces ? pipelines.surface : pipelines.surfaceWire)
+        if (display.faces || meshEdgeHalfWidth > 0) && !qualityHidesSurfaces {
+            let quality = display.faces && !placed
+                ? qualitySurfacePipeline(encoder, sampleCount: sampleCount, pixelsPerPoint: pixelsPerPoint) : nil
+            encoder.setRenderPipelineState(quality ?? (display.faces ? pipelines.surface : pipelines.surfaceWire))
             // Faces move back by their own depth change across a line's half width and a bit:
             // lines win against the faces they lie on (even steep ones) yet lose to a face just
             // in front of them; the thinner the lines, the less they move (Lessons §4). Free: fixed-function.
@@ -303,6 +370,10 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
             encoder.setVertexBuffer(mesh.normals, offset: 0, index: Int(MVBufferNormals))
             encoder.setFragmentBuffer(mesh.triangleParts, offset: 0, index: Int(MVBufferTriangleParts))
             encoder.setFragmentBuffer(mesh.triangleFaces, offset: 0, index: Int(MVBufferTriangleFaces))
+            func draw(_ run: TriangleRun) {
+                if moves { setDrawPart(UInt32(run.part)) }
+                draw(run.first..<(run.first + run.count))
+            }
             func draw(_ triangles: Range<Int>) {
                 var first = UInt32(triangles.lowerBound)
                 encoder.setFragmentBytes(&first, length: 4, index: Int(MVBufferFirstTriangle))
@@ -311,29 +382,37 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
             }
             // Section tool, surface models: each layer drawn flips its part's stencil bit, hidden
             // or not (the depth test's pass and fail both do), so the surfaces count the parity
-            // as they're drawn; the plane is then drawn where it's odd (MeshRenderer+Section, §8.6).
+            // as they're drawn; the planes are then drawn where it's odd (MeshRenderer+SectionFill, §8.6).
+            // With several planes, one seen from its kept side, a second pass counts it instead.
             let fills = fillsSurfaces
             func bit(_ part: Int) -> Int { part < fillGroups.count ? Int(fillGroups[part]) : 0 }
-            func drawSurfaces() {
+            func drawSurfaces(parity: [any MTLDepthStencilState]?) {
                 if placed {
                     // Hidden faces are skipped like hidden parts: nothing is rebuilt.
                     for part in placedDraws {
-                        if fills { encoder.setDepthStencilState(context.depthTestParity[bit(Int(part.part))]) }
+                        if let parity { encoder.setDepthStencilState(parity[bit(Int(part.part))]) }
                         setDrawPart(part.part)
                         for triangles in part.triangles { draw(triangles) }
                     }
-                } else if fills {
+                } else if let parity {
                     // By stencil bit, so overlapping parts don't cancel (`FillGroups`).
                     for (b, spans) in fillSpans.enumerated() where !spans.isEmpty {
-                        encoder.setDepthStencilState(context.depthTestParity[b])
+                        encoder.setDepthStencilState(parity[b])
                         for span in spans { draw(span) }
                     }
                 } else {
                     // One draw per run of visible triangles: hidden parts are skipped, nothing is rebuilt.
-                    for span in drawSpans { draw(span.first..<(span.first + span.count)) }
+                    for span in drawSpans { draw(span) }
                 }
             }
-            drawSurfaces()
+            if fills, var parityFrame = parityFrame(frame) {
+                drawSurfaces(parity: nil)
+                encoder.setVertexBytes(&parityFrame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
+                drawSurfaces(parity: context.parityOnly)
+                encoder.setVertexBytes(&frame, length: MemoryLayout<MVFrameUniforms>.stride, index: Int(MVBufferFrame))
+            } else {
+                drawSurfaces(parity: fills ? context.depthTestParity : nil)
+            }
             encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
             if fills, let section = try? context.section(sampleCount: sampleCount) {
                 encodeFill(encoder, pipelines: section, pixelsPerPoint: pixelsPerPoint)
@@ -399,7 +478,7 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         if fillOutline {
             let margin = Int(frame.lines.x) + 2
             encodeFillOutline(encoder, mesh: mesh, frame: frame,
-                              scissor: screenRect(of: mesh.model.bounds, geometry: geometry, width: target.width,
+                              scissor: screenRect(of: modelBounds, geometry: geometry, width: target.width,
                                                   height: target.height, margin: margin))
             if selectedParts.isEmpty {
                 encoder.endEncoding()
@@ -411,7 +490,7 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
                                         reserved: (0, 0, 0))
         encoder.setRenderPipelineState(context.outlinePipeline)
         // Only where the selection can be: its bounds on screen, plus the outline.
-        if let rect = screenRect(of: mesh.model.bounds(ofParts: selectedParts), geometry: geometry,
+        if let rect = screenRect(of: bounds(ofParts: selectedParts), geometry: geometry,
                                  width: target.width, height: target.height, margin: Int(outline.radius) + 2) {
             encoder.setScissorRect(rect)
         }
@@ -441,60 +520,20 @@ public final class MeshRenderer: NSObject, MTKViewDelegate {
         guard x1 > x0, y1 > y0 else { return MTLScissorRect(x: 0, y: 0, width: 1, height: 1) }
         return MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
+}
 
-    // MARK: - MTKViewDelegate
+/// Time for hiding edges while the camera moves (Lessons §4): the system's, or a test's.
+@MainActor
+public protocol MotionClock: AnyObject {
+    /// Time since some fixed start.
+    var now: Duration { get }
+    /// Waits (cancellable).
+    func sleep(for duration: Duration) async
+}
 
-    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        requestFrame()
-    }
-
-    public func draw(in view: MTKView) {
-        let signposter = Diagnostics.render
-        let state = signposter.beginInterval("Encode frame")
-        defer { signposter.endInterval("Encode frame", state) }
-
-        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let commands = context.queue.makeCommandBuffer()
-        else { return }
-        encodeFrame(commands, pass: pass, target: drawable.texture, geometry: geometry)
-
-        // Keep the arrays alive until the GPU is done with them (DESIGN.md §2.7), and record the
-        // frame's GPU time for Instruments.
-        let mesh = self.mesh
-        commands.addCompletedHandler { buffer in
-            withExtendedLifetime(mesh) {}
-            let milliseconds = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
-            Diagnostics.render.emitEvent("GPU frame", "\(milliseconds, format: .fixed(precision: 2)) ms")
-        }
-        if let start = openStart, let mesh {
-            openStart = nil
-            let triangles = mesh.model.triangleCount
-            drawable.addPresentedHandler { _ in
-                let ms = Self.milliseconds(since: start)
-                Diagnostics.log.info("First image of \(triangles) triangles \(ms, format: .fixed(precision: 0)) ms after the open started")
-                Diagnostics.interaction.emitEvent("First image")
-            }
-        }
-        if let (name, start) = pendingInteraction {
-            // The work (CPU until the frame is sent, then GPU) and when it reached the screen,
-            // which also includes waiting for the display's next refresh.
-            pendingInteraction = nil
-            let cpu = Self.milliseconds(since: start)
-            commands.addCompletedHandler { buffer in
-                let gpu = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
-                Diagnostics.log.info("\(name, privacy: .public): CPU \(cpu, format: .fixed(precision: 2)) ms + GPU \(gpu, format: .fixed(precision: 2)) ms")
-            }
-            drawable.addPresentedHandler { _ in
-                let ms = Self.milliseconds(since: start)
-                Diagnostics.log.info("\(name, privacy: .public): on screen \(ms, format: .fixed(precision: 1)) ms after the action")
-            }
-        }
-        commands.present(drawable)
-        commands.commit()
-    }
-
-    nonisolated static func milliseconds(since start: ContinuousClock.Instant) -> Double {
-        let elapsed = ContinuousClock.now - start
-        return Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-    }
+@MainActor
+final class SystemMotionClock: MotionClock {
+    private let start = ContinuousClock.now
+    var now: Duration { ContinuousClock.now - start }
+    func sleep(for duration: Duration) async { try? await Task.sleep(for: duration) }
 }

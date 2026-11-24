@@ -62,6 +62,10 @@ typedef struct MCADCounts {
 MCADCounts MCADGetCounts(const MCADDocument *document);
 
 /// The part's name in UTF-8, or "" if the file doesn't name it. Valid until MCADRelease.
+/// The unit the file was made in, as OpenCASCADE names it ("mm", "INCH"); empty if none.
+/// Coordinates are in millimeters whatever it is.
+const char *MCADLengthUnit(const MCADDocument *document);
+
 const char *MCADPartName(const MCADDocument *document, size_t part);
 /// The shape the part is a copy of.
 uint32_t MCADPartShape(const MCADDocument *document, size_t part);
@@ -80,6 +84,10 @@ uint32_t MCADAssemblyParent(const MCADDocument *document, size_t assembly);
 /// coordinates. False for loose faces or if it has none. Can take a while: call it off the
 /// main thread, one call at a time per document.
 bool MCADShapeVolume(const MCADDocument *document, size_t shape, double *volume);
+
+/// The exact area of one of a shape's faces (its index within the shape), in shape coordinates,
+/// from its surface. A few milliseconds; one call at a time per document.
+bool MCADShapeFaceArea(const MCADDocument *document, size_t shape, size_t face, double *area);
 
 /// Where MCADCopyMesh writes, sized from MCADGetCounts. "First" arrays have one more entry than
 /// their count: item i spans first[i] ..< first[i + 1].

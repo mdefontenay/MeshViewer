@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string>
 #include <vector>
 
 constexpr uint32_t MCADNoFace = UINT32_MAX;
@@ -68,6 +69,9 @@ struct MCADBorderMesh {
 };
 
 struct MCADDocument {
+    /// The file's length unit as OpenCASCADE names it ("mm", "INCH"); empty if it has none.
+    /// The geometry is in millimeters whatever it is.
+    std::string lengthUnit;
     std::vector<MCADPart> parts;
     std::vector<MCADAssembly> assemblies;
     std::vector<MCADShape> shapes;

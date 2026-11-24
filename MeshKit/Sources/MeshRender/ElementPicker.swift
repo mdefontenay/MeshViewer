@@ -25,6 +25,11 @@ struct ElementPicker {
     let matrix: simd_float4x4
     let width: Double, height: Double
     let pixelsPerPoint: Double
+    /// Edges and nodes: how far (points) to look, instead of the mode's own tolerance.
+    var reach: Double?
+    /// Per part, where it's shown (CAD placement, then the Edit tool's moves); nil: as stored
+    /// (meshes) or the CAD placements.
+    var partTransforms: [simd_float4x4]?
 
     func pick(_ mode: SelectionMode, in region: PickRegion) -> MeshElement? {
         let center = region.center
@@ -58,7 +63,9 @@ struct ElementPicker {
         for (value, distance) in region.pixelsByDistance() {
             guard distance <= reach else { break }
             guard value.y != 0, value.y & (MVPickEdgeBit | MVPickLineBit) == 0 else { continue }
-            return value.y & MVPickSectionBit != 0 ? Int(value.y & MVPickIndexMask) - 1 : nil
+            // The section bit alone is a fill with no cell (a CFD domain's): nothing to select.
+            let cell = Int(value.y & MVPickIndexMask) - 1
+            return value.y & MVPickSectionBit != 0 && cell >= 0 ? cell : nil
         }
         return nil
     }
@@ -111,7 +118,7 @@ struct ElementPicker {
     }
 
     private func nearest(_ mode: SelectionMode, in region: PickRegion) -> MeshElement? {
-        let reach = mode.tolerance * pixelsPerPoint
+        let reach = (self.reach ?? mode.tolerance) * pixelsPerPoint
         let seen = seen(region, within: reach)
         let pointer = SIMD2(Double(region.centerX) + 0.5, Double(region.centerY) + 0.5)
         var best: (element: MeshElement, distance: Double)?
@@ -119,7 +126,7 @@ struct ElementPicker {
             guard let distance, distance <= reach, distance < best?.distance ?? .infinity else { return }
             best = (element(), distance)
         }
-        let projector = Projector(model: model, matrix: matrix, width: width, height: height)
+        let projector = Projector(model: model, matrix: matrix, width: width, height: height, partTransforms: partTransforms)
         // Nodes are shared by several triangles seen: each is projected once.
         var projected: [SIMD2<UInt32>: SIMD2<Double>?] = [:]
         func screen(_ node: UInt32, _ part: Int) -> SIMD2<Double>? {
@@ -222,16 +229,22 @@ struct ElementPicker {
     }
 }
 
-/// Model nodes to drawable pixels (y down), through a CAD part's transform when there is one.
+/// Model nodes to drawable pixels (y down), through a part's transform when there is one (CAD
+/// placement, Edit tool).
 struct Projector {
     let model: MeshModel
     let matrix: simd_float4x4
     let width: Double, height: Double
+    var partTransforms: [simd_float4x4]?
 
     func screen(_ node: UInt32, part: Int) -> SIMD2<Double>? {
         let q = model.positions.pointer + Int(node) * 3
         var p = SIMD4<Float>(q[0], q[1], q[2], 1)
-        if let cad = model.cad { p = cad.floatTransform(ofPart: part) * p }
+        if let partTransforms, partTransforms.indices.contains(part) {
+            p = partTransforms[part] * p
+        } else if let cad = model.cad {
+            p = cad.floatTransform(ofPart: part) * p
+        }
         let clip = matrix * p
         guard clip.w > 0 else { return nil }
         return SIMD2((Double(clip.x / clip.w) + 1) / 2 * width, (1 - Double(clip.y / clip.w)) / 2 * height)

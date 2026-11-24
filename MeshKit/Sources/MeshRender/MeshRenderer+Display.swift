@@ -16,6 +16,8 @@ public struct DisplayOptions: Sendable, Equatable {
     /// Whether edges hide while the camera moves, back `MeshRenderer.edgesDelay` after it stops.
     public var meshEdgesWhileMoving = EdgeHiding.automatic
     public var featureEdgesWhileMoving = EdgeHiding.automatic
+    /// Axis, grid, bounding box, origin, axis indicator (none unless the window asks).
+    public var helpers: SceneHelperSet = []
 
     public init(faces: Bool = true, meshEdges: Bool = false, featureEdges: Bool = false,
                 meshEdgeWidth: Double = DisplayOptions.defaultMeshEdgeWidth,

@@ -37,6 +37,18 @@ extension MeshRenderer {
         drawNowIfPossible()
     }
 
+    /// Colors the user chose for parts (sRGB), the others keep their own: rewrites those rows of
+    /// the part table.
+    public func setPartColors(_ colors: [Int: SIMD3<Float>]) {
+        guard let mesh else { return }
+        let rows = mesh.parts.contents().bindMemory(to: MVPart.self, capacity: mesh.model.parts.count)
+        for part in mesh.model.parts {
+            let color = colors[part.id].map(PartPalette.linear) ?? part.linearColor
+            rows[part.id].color = SIMD4(color, 1)
+        }
+        drawNowIfPossible()
+    }
+
     /// Selected items in a CAD drawing (linear RGB): orange, clear on both white and black.
     static let drawingHighlight = Background.linear(1, 0.6, 0)
 
@@ -74,7 +86,7 @@ extension MeshRenderer {
         }
         var spans: [TriangleRun] = []
         for run in mesh.model.triangleRuns where !hiddenParts.contains(run.part) {
-            if let last = spans.last, last.first + last.count == run.first {
+            if let last = spans.last, last.first + last.count == run.first, sameTransform(last.part, run.part) {
                 spans[spans.count - 1].count += run.count
             } else {
                 spans.append(run)

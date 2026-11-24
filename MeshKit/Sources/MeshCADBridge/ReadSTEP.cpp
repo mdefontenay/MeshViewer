@@ -205,6 +205,10 @@ extern "C" MCADDocument *MCADReadSTEP(const char *path, MCADCallbacks callbacks,
             return nullptr;
         }
         MCADReport(callbacks, 0.5);
+        // The unit the file was made in (its first shape representation's).
+        NCollection_Sequence<TCollection_AsciiString> lengthUnits, angleUnits, solidAngleUnits;
+        reader.ChangeReader().FileUnits(lengthUnits, angleUnits, solidAngleUnits);
+        std::string lengthUnit = lengthUnits.IsEmpty() ? std::string() : lengthUnits.First().ToCString();
 
         occ::handle<TDocStd_Document> xcaf;
         occ::handle<XCAFApp_Application> application = XCAFApp_Application::GetApplication();
@@ -223,6 +227,7 @@ extern "C" MCADDocument *MCADReadSTEP(const char *path, MCADCallbacks callbacks,
         }
 
         auto *document = new MCADDocument();
+        document->lengthUnit = lengthUnit;
         occ::handle<XCAFDoc_ShapeTool> shapeTool = XCAFDoc_DocumentTool::ShapeTool(xcaf->Main());
         NCollection_Sequence<TDF_Label> roots;
         shapeTool->GetFreeShapes(roots);
@@ -251,6 +256,10 @@ extern "C" MCADCounts MCADGetCounts(const MCADDocument *document) {
     return {document->parts.size(), document->shapes.size(), document->faceCount(),
             document->nodeCount, document->triangleCount, document->borderSegmentCount,
             document->assemblies.size()};
+}
+
+extern "C" const char *MCADLengthUnit(const MCADDocument *document) {
+    return document->lengthUnit.c_str();
 }
 
 extern "C" const char *MCADPartName(const MCADDocument *document, size_t part) {
@@ -292,6 +301,21 @@ extern "C" bool MCADShapeVolume(const MCADDocument *document, size_t shape, doub
         BRepGProp::VolumeProperties(found.base, properties, true); // closed shells only
         *volume = std::abs(properties.Mass());
         return *volume > 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" bool MCADShapeFaceArea(const MCADDocument *document, size_t shape, size_t face, double *area) {
+    try {
+        const MCADShape &found = document->shapes[shape];
+        if (face >= found.faces.size()) {
+            return false;
+        }
+        GProp_GProps properties;
+        BRepGProp::SurfaceProperties(found.faces[face], properties);
+        *area = std::abs(properties.Mass());
+        return *area > 0;
     } catch (...) {
         return false;
     }

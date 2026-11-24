@@ -24,12 +24,13 @@ public struct ElementDetails: Sendable, Equatable {
     public var faceCount: Int?
     public var zone: String?
 
-    /// Measures one element. `topology` for mesh feature elements, `cells` for cell numbers.
+    /// Measures one element where it's shown (`edits`, the Edit tool's). `topology` for mesh
+    /// feature elements, `cells` for cell numbers.
     public static func measure(_ element: MeshElement, model: MeshModel, topology: FeatureTopology? = nil,
-                               cells: CellIndex? = nil) -> ElementDetails {
+                               cells: CellIndex? = nil, edits: EditTransforms = .none) -> ElementDetails {
         var details = ElementDetails(element: element)
         let part = element.part
-        func position(_ node: UInt32) -> SIMD3<Double> { model.filePosition(ofNode: Int(node), inPart: part) }
+        func position(_ node: UInt32) -> SIMD3<Double> { model.filePosition(ofNode: Int(node), inPart: part, edits: edits) }
         func measureTriangles(_ triangles: some Sequence<Int>) {
             var area = 0.0, weighted = SIMD3<Double>.zero, count = 0
             for t in triangles {
@@ -63,7 +64,7 @@ public struct ElementDetails: Sendable, Equatable {
 
         switch element {
         case .part(let p):
-            let bounds = model.parts[p].bounds
+            let bounds = edits.box(model.parts[p].bounds, part: p)
             details.size = bounds.size
             details.position = bounds.isEmpty ? nil : bounds.center + model.origin
             details.triangleCount = model.cad?.triangleCount(ofPart: p) ?? model.parts[p].triangleCount
@@ -107,7 +108,7 @@ public struct ElementDetails: Sendable, Equatable {
             let (volume, center) = SectionCut.volume(of: cell, in: cells)
             details.number = cell + 1
             details.volume = volume
-            details.position = center + model.origin
+            details.position = edits.apply(center, part: -1) + model.origin
             details.cellType = cells.type(of: cell)
             if cells.type(of: cell) == .polyhedron {
                 details.faceCount = cells.entries(of: cell).count

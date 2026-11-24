@@ -14,39 +14,43 @@ struct SurfaceFragment {
     float4 position [[position]];
     half3 normal; // half: less to store and interpolate per vertex and fragment (Lessons §4)
     uint part [[flat]]; // placed draws only
-    float clip [[clip_distance]]; // Section tool: negative on the hidden side (DESIGN.md §8.6)
 };
 
-/// The Section tool's clipping, done by the rasterizer: free. Positive where the model is shown.
-static float clipDistance(float3 p, constant MVFrameUniforms &frame) {
-    return frame.clipPlane.w - dot(frame.clipPlane.xyz, p);
-}
+/// The vertex shaders' output: the same, with the Section tool's clip distances (a fragment can't
+/// take them in).
+struct SurfaceFragmentVertex {
+    float4 position [[position]];
+    half3 normal; // half: less to store and interpolate per vertex and fragment (Lessons §4)
+    uint part [[flat]]; // placed draws only
+    float clip [[clip_distance]] [MVClipPlaneCount]; // Section tool: negative on the hidden side (DESIGN.md §8.6)
+};
 
 struct SurfaceOutput {
     float4 color [[color(MVAttachmentColor)]];
     uint2 id [[color(MVAttachmentPartID)]]; // part id + 1, CAD face + 1
 };
 
-vertex SurfaceFragment surface_vertex(uint vertexID [[vertex_id]],
+vertex SurfaceFragmentVertex surface_vertex(uint vertexID [[vertex_id]],
                                       const device packed_float3 *positions [[buffer(MVBufferPositions)]],
                                       const device uint *vertexNodes [[buffer(MVBufferVertexNodes)]],
                                       const device packed_float3 *normals [[buffer(MVBufferNormals)]],
                                       constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]],
-                                      const device float4x4 *partTransforms [[buffer(MVBufferPartTransforms), function_constant(placed)]],
-                                      constant uint &drawPart [[buffer(MVBufferDrawPart), function_constant(placed)]]) {
-    SurfaceFragment out;
+                                      const device float4x4 *partTransforms [[buffer(MVBufferPartTransforms)]],
+                                      constant uint &drawPart [[buffer(MVBufferDrawPart)]]) {
+    SurfaceFragmentVertex out;
     float3 p = positions[vertexNodes[vertexID]];
     float3 n = float3(normals[vertexID]);
-    out.part = 0;
-    if (placed) {
+    out.part = placed ? drawPart : 0;
+    // CAD parts are placed copies; a mesh's parts moved by the Edit tool are drawn by runs that
+    // share a transform (the draw says whose). Unmoved meshes skip it (the same for every vertex).
+    if (placed || frame.reserved.y > 0.5) {
         float4x4 transform = partTransforms[drawPart];
         p = (transform * float4(p, 1)).xyz;
-        n = (transform * float4(n, 0)).xyz;
-        out.part = drawPart;
+        n = MVMoveNormal(transform, n);
     }
     out.position = frame.viewProjection * float4(p, 1);
     out.normal = half3(n);
-    out.clip = clipDistance(p, frame);
+    MVSetClip(out, p);
     return out;
 }
 
@@ -126,6 +130,40 @@ fragment SurfaceOutput surface_fragment(SurfaceFragment in [[stage_in]],
     return out;
 }
 
+/// Cell Quality on meshes without volume cells (DESIGN.md §8.10): each triangle's cell gives the
+/// measure; the faces are colored by it, or only the bad cells are kept. A separate pipeline, so
+/// its `discard` never slows the usual surface pass.
+fragment SurfaceOutput surface_quality_fragment(SurfaceFragment in [[stage_in]],
+                                                float3 barycentric [[barycentric_coord]],
+                                                bool frontFacing [[front_facing]],
+                                                uint primitive [[primitive_id]],
+                                                const device uint *triangleParts [[buffer(MVBufferTriangleParts)]],
+                                                const device uint *triangleFaces [[buffer(MVBufferTriangleFaces)]],
+                                                const device MVPart *parts [[buffer(MVBufferParts)]],
+                                                constant uint &firstTriangle [[buffer(MVBufferFirstTriangle)]],
+                                                constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]],
+                                                constant MVQualityUniforms &quality [[buffer(MVBufferQuality)]],
+                                                const device float *values [[buffer(MVBufferQualityValues)]],
+                                                const device uint *cells [[buffer(MVBufferQualityCells)]]) {
+    float3 pixels = edgePixels(barycentric);
+    uint cell = cells[firstTriangle + primitive];
+    float value = cell == MVQualityNoCell ? as_type<float>(MVQualitySkipped) : values[cell];
+    if ((quality.mode & MVQualityShowBadOnly) && !MVQualityIsBad(value, quality)) discard_fragment();
+    uint word = triangleWord(primitive, firstTriangle, triangleParts);
+    uint2 id = fragmentID(in.part, word, primitive, firstTriangle, triangleFaces);
+    MVPart part = parts[id.x - 1];
+    half3 base = half3(part.color.rgb);
+    if ((quality.mode & MVQualityShowColors) && !MVQualityIsSkipped(value)) base = half3(MVQualityColor(value, quality));
+    half3 color = partHighlight(shade(base, in.normal, frontFacing, frame), part.flags);
+    if (frame.edges.x > 0) {
+        color = mix(color, color * half(1 - frame.edges.y), half(meshEdgeCoverage(pixels, word, frame)));
+    }
+    SurfaceOutput out;
+    out.color = float4(float3(color), 1);
+    out.id = id;
+    return out;
+}
+
 /// Faces hidden, mesh edges shown: the same triangles, keeping only the pixels on their edges
 /// (a see-through wireframe in the part's color). Only used in that mode, so `discard` doesn't
 /// slow the usual surface pass.
@@ -160,33 +198,43 @@ struct EdgeFragment {
     float4 position [[position]];
     uint part [[flat]];
     uint edge [[flat]]; // for the pick image
-    float clip [[clip_distance]];
 };
 
-vertex EdgeFragment feature_edge_vertex(uint vertexID [[vertex_id]],
+/// The vertex shaders' output: the same, with the Section tool's clip distances (a fragment can't
+/// take them in).
+struct EdgeFragmentVertex {
+    float4 position [[position]];
+    uint part [[flat]];
+    uint edge [[flat]]; // for the pick image
+    float clip [[clip_distance]] [MVClipPlaneCount];
+};
+
+vertex EdgeFragmentVertex feature_edge_vertex(uint vertexID [[vertex_id]],
                                         uint edge [[instance_id]],
                                         const device packed_float3 *positions [[buffer(MVBufferPositions)]],
                                         const device uint *edgeNodes [[buffer(MVBufferEdgeNodes)]],
                                         const device uint *edgeParts [[buffer(MVBufferEdgeParts), function_constant(unplaced)]],
                                         constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]],
-                                        const device float4x4 *partTransforms [[buffer(MVBufferPartTransforms), function_constant(placed)]],
+                                        const device float4x4 *partTransforms [[buffer(MVBufferPartTransforms)]],
                                         constant uint &drawPart [[buffer(MVBufferDrawPart), function_constant(placed)]]) {
     float3 pa = float3(positions[edgeNodes[2 * edge]]), pb = float3(positions[edgeNodes[2 * edge + 1]]);
-    EdgeFragment out;
+    EdgeFragmentVertex out;
     out.edge = edge;
-    out.clip = 1;
+    for (int k = 0; k < MVClipPlaneCount; k++) out.clip[k] = 1;
     if (placed) {
-        float4x4 transform = partTransforms[drawPart];
-        pa = (transform * float4(pa, 1)).xyz;
-        pb = (transform * float4(pb, 1)).xyz;
         out.part = drawPart;
     } else {
         out.part = edgeParts[edge];
     }
+    if (placed || frame.reserved.y > 0.5) { // a mesh's segment knows its part: no split draws
+        float4x4 transform = partTransforms[out.part];
+        pa = (transform * float4(pa, 1)).xyz;
+        pb = (transform * float4(pb, 1)).xyz;
+    }
     float4 a = frame.viewProjection * float4(pa, 1);
     float4 b = frame.viewProjection * float4(pb, 1);
     // Clipped like the faces, at each end (the strip's long sides follow the segment).
-    out.clip = clipDistance(vertexID < 2 ? pa : pb, frame);
+    MVSetClip(out, vertexID < 2 ? pa : pb);
     if (a.w <= 0 || b.w <= 0) { // behind the eye (perspective): skip the edge
         out.position = float4(0, 0, -2, 1);
         return out;
@@ -217,6 +265,13 @@ fragment SurfaceOutput feature_edge_fragment(EdgeFragment in [[stage_in]],
     out.color = float4(float3(color), 1);
     out.id = uint2(in.part + 1, (frame.reserved.x > 0.5 ? MVPickLineBit : MVPickEdgeBit) | (in.edge + 1));
     return out;
+}
+
+/// The Edit tool's original edges (DESIGN.md §8.9): the edges where the file has them, one faint
+/// color over everything, not picked.
+fragment float4 reference_edge_fragment(EdgeFragment in [[stage_in]],
+                                        constant MVHighlightUniforms &h [[buffer(MVBufferHighlight)]]) {
+    return h.color;
 }
 
 // Copies each pixel's part id out of tile memory at the end of the surface pass, so picking and

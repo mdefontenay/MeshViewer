@@ -161,26 +161,40 @@ struct DisplayModeTests {
     }
 
     /// Edges come back one `edgesDelay` after the last move, not while a drag or pinch holds still.
-    @Test func edgesComeBackAfterTheCameraStops() async throws {
+    /// Deterministic: a clock the test moves, and the check the waiting task makes, made by hand.
+    @Test func edgesComeBackAfterTheCameraStops() throws {
         let (renderer, _, _) = try Self.setUp()
+        let clock = ManualClock()
+        renderer.motionClock = clock
         renderer.display = DisplayOptions(meshEdges: true, meshEdgesWhileMoving: .always)
         renderer.beginGesture()
         renderer.zoom(by: 1.1, atViewPoint: .zero)
         #expect(!renderer.meshEdgesVisible)
-        try await Task.sleep(for: MeshRenderer.edgesDelay * 2)
+        clock.now += MeshRenderer.edgesDelay * 2
+        #expect(renderer.checkMotion() != nil)
         #expect(!renderer.meshEdgesVisible) // fingers still on the trackpad
         renderer.endGesture()
-        try await Task.sleep(for: MeshRenderer.edgesDelay / 2)
+        clock.now += MeshRenderer.edgesDelay / 2
+        #expect(renderer.checkMotion() == MeshRenderer.edgesDelay / 2)
         #expect(!renderer.meshEdgesVisible)
-        try await Task.sleep(for: MeshRenderer.edgesDelay * 2)
-        #expect(renderer.meshEdgesVisible)
-        // Scrolling (no gesture): many events, one wait after the last.
+        clock.now += MeshRenderer.edgesDelay / 2
+        #expect(renderer.checkMotion() == nil)
+        #expect(renderer.meshEdgesVisible && renderer.motionTask == nil)
+        // Scrolling (no gesture): many events, the wait counts from the last.
         for _ in 0..<5 {
             renderer.zoom(by: 1.01, atViewPoint: .zero)
-            try await Task.sleep(for: .milliseconds(50))
+            clock.now += .milliseconds(50)
+            #expect(renderer.checkMotion() == MeshRenderer.edgesDelay - .milliseconds(50))
         }
         #expect(!renderer.meshEdgesVisible)
-        try await Task.sleep(for: MeshRenderer.edgesDelay * 2)
+        clock.now += MeshRenderer.edgesDelay
+        #expect(renderer.checkMotion() == nil)
         #expect(renderer.meshEdgesVisible && renderer.motionTask == nil)
+    }
+
+    /// Time that moves only when the test says; the renderer's waiting task never wakes by itself.
+    @MainActor final class ManualClock: MotionClock {
+        var now = Duration.zero
+        func sleep(for duration: Duration) async { try? await Task.sleep(for: .seconds(3600)) }
     }
 }

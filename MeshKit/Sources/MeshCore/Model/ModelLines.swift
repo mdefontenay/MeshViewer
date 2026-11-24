@@ -31,13 +31,18 @@ public struct FileDetails: Sendable, Equatable {
         }
     }
 
-    /// The drawing's length unit ("millimeters"); nil when the file has none.
-    public var units: String?
+    /// The unit the coordinates are in (DXF's $INSUNITS, CGNS's DimensionalUnits; STEP: millimeters);
+    /// nil when the file doesn't say.
+    public var unit: LengthUnit?
+    /// The unit the file was made in, when it differs from `unit` (a STEP file in inches is read
+    /// in millimeters): the window shows lengths in it at first.
+    public var madeIn: LengthUnit?
     /// By type, most frequent first.
     public var skipped: [Skipped]
 
-    public init(units: String? = nil, skipped: [Skipped] = []) {
-        self.units = units
+    public init(unit: LengthUnit? = nil, madeIn: LengthUnit? = nil, skipped: [Skipped] = []) {
+        self.unit = unit
+        self.madeIn = madeIn
         self.skipped = skipped
     }
 

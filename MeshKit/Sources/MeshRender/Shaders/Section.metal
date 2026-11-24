@@ -161,6 +161,12 @@ static half3 partTint(half3 color, uint flags) {
     return color;
 }
 
+/// Clipped by the other planes only (several sections): on its own plane, a cut or fill would
+/// flicker against its own clip distance.
+#define SetOthersClip(out, p, section) \
+    for (int k = 0; k < MVClipPlaneCount; k++) \
+        out.clip[k] = uint(k) == section.options.w ? 1 : MVClipDistance(p, frame, k)
+
 /// A corner of the plane's square (triangle-strip order) and its −1…1 coordinates.
 static float3 squareCorner(uint vertexID, constant MVSectionUniforms &section, thread float2 &uv) {
     const float2 corners[4] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1) };
@@ -176,18 +182,32 @@ struct CutFragment {
     uint flags [[flat]];
 };
 
+/// The vertex shaders' output: the same, with the Section tool's clip distances (a fragment can't
+/// take them in).
+struct CutFragmentVertex {
+    float4 position [[position]];
+    uint cell [[flat]];
+    uint flags [[flat]];
+    float clip [[clip_distance]] [MVClipPlaneCount];
+};
+
 struct CutOutput {
     float4 color [[color(MVAttachmentColor)]];
     uint2 id [[color(MVAttachmentPartID)]];
 };
 
-vertex CutFragment section_cut_vertex(uint vertexID [[vertex_id]],
+vertex CutFragmentVertex section_cut_vertex(uint vertexID [[vertex_id]],
                                       const device MVSectionTriangle *triangles [[buffer(MVBufferSectionTriangles)]],
-                                      constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]]) {
+                                      constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]],
+                                      constant MVSectionUniforms &section [[buffer(MVBufferSection)]],
+                                      constant float4x4 &volume [[buffer(MVBufferVolumeTransform)]]) {
     const device MVSectionTriangle &t = triangles[vertexID / 3];
     uint c = vertexID % 3;
-    CutFragment out;
-    out.position = frame.viewProjection * float4(t.positions[c * 3], t.positions[c * 3 + 1], t.positions[c * 3 + 2], 1);
+    CutFragmentVertex out;
+    // Cut in the cells' own coordinates, shown where the Edit tool moved the model.
+    float3 p = (volume * float4(t.positions[c * 3], t.positions[c * 3 + 1], t.positions[c * 3 + 2], 1)).xyz;
+    out.position = frame.viewProjection * float4(p, 1);
+    SetOthersClip(out, p, section);
     out.cell = t.cell;
     out.flags = t.flags;
     return out;
@@ -197,10 +217,19 @@ fragment CutOutput section_cut_fragment(CutFragment in [[stage_in]],
                                         float3 barycentric [[barycentric_coord]],
                                         bool frontFacing [[front_facing]],
                                         constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]],
-                                        constant MVSectionUniforms &section [[buffer(MVBufferSection)]]) {
-    half3 color = half3(section.color.rgb) * planeLight(frontFacing, section, frame);
+                                        constant MVSectionUniforms &section [[buffer(MVBufferSection)]],
+                                        constant MVQualityUniforms &quality [[buffer(MVBufferQuality)]],
+                                        const device float *qualityValues [[buffer(MVBufferQualityValues)]]) {
     // The cells' edges, whatever the Mesh Edges button says: that's what a cut is for.
     float3 pixels = barycentric / max(fwidth(barycentric), 1e-6);
+    // Cell Quality (DESIGN.md §8.10): the cut colored by the measure, or only its bad cells.
+    half3 base = half3(section.color.rgb);
+    if (quality.mode != 0) {
+        float value = qualityValues[in.cell];
+        if ((quality.mode & MVQualityShowBadOnly) && !MVQualityIsBad(value, quality)) discard_fragment();
+        if ((quality.mode & MVQualityShowColors) && !MVQualityIsSkipped(value)) base = half3(MVQualityColor(value, quality));
+    }
+    half3 color = base * planeLight(frontFacing, section, frame);
     pixels += float3((in.flags & MVTriangleCut12) ? 1e9 : 0, (in.flags & MVTriangleCut20) ? 1e9 : 0,
                      (in.flags & MVTriangleCut01) ? 1e9 : 0);
     float distance = min(pixels.x, min(pixels.y, pixels.z));
@@ -232,14 +261,23 @@ struct FillFragment {
     float3 point; // on the plane, model-relative
 };
 
-vertex FillFragment section_fill_vertex(uint vertexID [[vertex_id]],
+/// The vertex shaders' output: the same, with the Section tool's clip distances (a fragment can't
+/// take them in).
+struct FillFragmentVertex {
+    float4 position [[position]];
+    float3 point; // on the plane, model-relative
+    float clip [[clip_distance]] [MVClipPlaneCount];
+};
+
+vertex FillFragmentVertex section_fill_vertex(uint vertexID [[vertex_id]],
                                         constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]],
                                         constant MVSectionUniforms &section [[buffer(MVBufferSection)]]) {
     float2 uv;
     float3 p = squareCorner(vertexID, section, uv);
-    FillFragment out;
+    FillFragmentVertex out;
     out.position = frame.viewProjection * float4(p, 1); // its own depth (clamped, not clipped: see the encoder)
     out.point = p;
+    SetOthersClip(out, p, section);
     return out;
 }
 
@@ -280,10 +318,11 @@ fragment FillOutput section_fill_fragment(FillFragment in [[stage_in]],
         part = cutPart(in.point, surface, section, candidates);
         if (part == 0) part = surface; // a bit with too many parts to search
     }
-    // A CFD domain, or no part found: the cut's own color, no part.
+    // A CFD domain, or no part found: the cut's own color, no part; the section bit with no cell
+    // says it's the cut, not the background (Measure picks it).
     if (part == 0) {
         out.color = float4(float3(half3(section.color.rgb) * light), 1);
-        out.id = uint2(0, 0);
+        out.id = uint2(0, MVPickSectionBit);
         return out;
     }
     MVPart row = parts[part - 1];

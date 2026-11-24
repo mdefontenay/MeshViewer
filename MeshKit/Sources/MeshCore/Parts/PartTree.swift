@@ -13,13 +13,31 @@ public struct PartListOptions: Sendable, Equatable {
     /// Parts with a McMaster-Carr number go into one group at the top, whatever their assembly,
     /// and limits don't hide them.
     public var isolatesMcMaster: Bool
+    /// Parts (and groups) that share a base name fold into groups, level inside level: "Part 1_1",
+    /// "Part 1_2", "Part 2_1" make the groups "Part 1" and "Part 2" inside the group "Part".
+    public var groupsByName: Bool
 
     public init(sortKey: SortKey = .name, reversed: Bool = false, limits: PartLimits = PartLimits(),
-                isolatesMcMaster: Bool = false) {
+                isolatesMcMaster: Bool = false, groupsByName: Bool = true) {
         self.sortKey = sortKey
         self.reversed = reversed
         self.limits = limits
         self.isolatesMcMaster = isolatesMcMaster
+        self.groupsByName = groupsByName
+    }
+}
+
+/// A group the user made from selected parts (Group Parts). It lives in the list only; the parts
+/// keep their names.
+public struct CustomPartGroup: Sendable, Equatable {
+    public let id: Int
+    public var name: String
+    public var parts: [Int]
+
+    public init(id: Int, name: String, parts: [Int]) {
+        self.id = id
+        self.name = name
+        self.parts = parts
     }
 }
 
@@ -31,6 +49,8 @@ public final class PartNode: NSObject {
         case assembly(Int)
         /// Parts of one level that share a base name ("Screw (12)").
         case group
+        /// A group the user made (`CustomPartGroup.id`).
+        case custom(Int)
         /// Every McMaster-Carr part, at the top of the list.
         case mcMaster
         case part(Int)
@@ -79,6 +99,8 @@ public struct PartCatalog: Sendable {
 
     private(set) var entries: [Entry]
     private(set) var assemblies: [AssemblyEntry]
+    /// Groups made with Group Parts; a part is in at most one.
+    public private(set) var customGroups: [CustomPartGroup] = []
 
     public init(parts: [MeshPart], assemblies: [PartAssembly]) {
         entries = parts.map { part in
@@ -110,6 +132,10 @@ public struct PartCatalog: Sendable {
         assemblies[id].folded = PartNames.folded(name)
     }
 
+    public mutating func setCustomGroups(_ groups: [CustomPartGroup]) {
+        customGroups = groups
+    }
+
     public mutating func setVolumes(_ volumes: [Double?]) {
         for id in entries.indices where id < volumes.count { entries[id].volume = volumes[id] }
     }
@@ -125,50 +151,97 @@ public struct PartCatalog: Sendable {
         let limits = options.limits.intersection(query.limits)
 
         // The level each listed part goes in: its assembly, the top, or McMaster Parts.
+        var groupOf: [Int: Int] = [:]
+        for group in customGroups { for id in group.parts { groupOf[id] = group.id } }
         var levels: [Int: [Int]] = [:]
+        var customMembers: [Int: [Int]] = [:]
         for (id, entry) in entries.enumerated() where PartNames.contains(entry.folded, query.text) {
             let isolated = options.isolatesMcMaster && entry.isMcMaster
             guard isolated || limits.admits(size: entry.size, volume: entry.volume) else { continue }
-            levels[isolated ? Self.mcMaster : entry.assembly ?? Self.top, default: []].append(id)
+            if let group = groupOf[id] {
+                customMembers[group, default: []].append(id)
+            } else {
+                levels[isolated ? Self.mcMaster : entry.assembly ?? Self.top, default: []].append(id)
+            }
+        }
+        // A custom group goes in the level all its parts share, else at the top.
+        var customs: [Int: [(group: CustomPartGroup, members: [Int])]] = [:]
+        for group in customGroups {
+            guard let members = customMembers[group.id] else { continue }
+            let shared = Set(group.parts.filter { entries.indices.contains($0) }.map { entries[$0].assembly ?? Self.top })
+            customs[shared.count == 1 ? shared.first ?? Self.top : Self.top, default: []].append((group, members))
         }
         var childAssemblies: [Int: [Int]] = [:]
         for (id, assembly) in assemblies.enumerated() { childAssemblies[assembly.parent ?? Self.top, default: []].append(id) }
 
         let order = Order(catalog: self, key: options.sortKey, reversed: options.reversed)
-        var roots = order.sorted(rows(Self.top, levels: levels, childAssemblies: childAssemblies))
+        let build = Build(levels: levels, childAssemblies: childAssemblies, customs: customs, groupsByName: options.groupsByName)
+        var roots = order.sorted(rows(Self.top, build))
         if let isolated = levels[Self.mcMaster] {
             let node = PartNode(kind: .mcMaster, key: "mcmaster", name: String(localized: "McMaster Parts"))
-            node.children = order.sorted(rows(Self.mcMaster, levels: [Self.mcMaster: isolated], childAssemblies: [:]))
+            node.children = order.sorted(rows(Self.mcMaster, Build(levels: [Self.mcMaster: isolated], childAssemblies: [:],
+                                                                   customs: [:], groupsByName: options.groupsByName)))
             node.parts = node.children.flatMap(\.parts)
             roots.insert(node, at: 0) // always first
         }
         return roots
     }
 
-    /// One level's rows: its non-empty sub-assemblies, its groups and its single parts (unsorted).
-    private func rows(_ level: Int, levels: [Int: [Int]], childAssemblies: [Int: [Int]]) -> [PartNode] {
+    /// What one list is built from: the parts of each level, the sub-assemblies, the user's groups.
+    private struct Build {
+        let levels: [Int: [Int]]
+        let childAssemblies: [Int: [Int]]
+        let customs: [Int: [(group: CustomPartGroup, members: [Int])]]
+        let groupsByName: Bool
+    }
+
+    /// One level's rows: its non-empty sub-assemblies, its custom groups, its groups and its
+    /// single parts (unsorted).
+    private func rows(_ level: Int, _ build: Build) -> [PartNode] {
         var nodes: [PartNode] = []
-        for a in childAssemblies[level] ?? [] {
+        for a in build.childAssemblies[level] ?? [] {
             let node = PartNode(kind: .assembly(a), key: "a\(a)", name: assemblies[a].name)
-            node.children = rows(a, levels: levels, childAssemblies: childAssemblies)
+            node.children = rows(a, build)
             if !node.children.isEmpty { nodes.append(node) }
         }
-        let parts = levels[level] ?? []
-        var byBase: [[UInt8]: [Int]] = [:]
-        for id in parts { byBase[entries[id].foldedBase, default: []].append(id) }
-        for id in parts {
-            let members = byBase[entries[id].foldedBase] ?? []
-            if members.count < 2 {
-                nodes.append(PartNode(kind: .part(id), key: "p\(id)", name: entries[id].name))
-            } else if members[0] == id {
-                let base = entries[id].foldedBase
-                let group = PartNode(kind: .group, key: "g\(level)/\(String(decoding: base, as: UTF8.self))",
-                                     name: entries[id].baseName)
-                group.children = members.map { PartNode(kind: .part($0), key: "p\($0)", name: entries[$0].name) }
-                nodes.append(group)
-            }
+        for (group, members) in build.customs[level] ?? [] {
+            let node = PartNode(kind: .custom(group.id), key: "c\(group.id)", name: group.name)
+            node.children = groupedRows(members, scope: "c\(group.id)", groupsByName: build.groupsByName)
+            nodes.append(node)
         }
+        nodes += groupedRows(build.levels[level] ?? [], scope: "\(level)", groupsByName: build.groupsByName)
         return nodes
+    }
+
+    /// Rows for parts: with grouping on, rows that share a base name fold into a group, again and
+    /// again ("Part 1_1", "Part 1_2" → "Part 1"; "Part 1", "Part 2" → "Part"), until no two share one.
+    private func groupedRows(_ parts: [Int], scope: String, groupsByName: Bool) -> [PartNode] {
+        var items = parts.map { PartNode(kind: .part($0), key: "p\($0)", name: entries[$0].name) }
+        guard groupsByName else { return items }
+        func base(_ node: PartNode) -> (name: String, folded: [UInt8]) {
+            if let id = node.part { return (entries[id].baseName, entries[id].foldedBase) } // computed once
+            let name = PartNames.baseName(node.name)
+            return (name, PartNames.folded(name))
+        }
+        while true {
+            let bases = items.map(base)
+            var byBase: [[UInt8]: [Int]] = [:]
+            for (i, b) in bases.enumerated() { byBase[b.folded, default: []].append(i) }
+            guard byBase.values.contains(where: { $0.count > 1 }) else { return items }
+            var next: [PartNode] = []
+            for (i, item) in items.enumerated() {
+                let members = byBase[bases[i].folded] ?? []
+                if members.count < 2 {
+                    next.append(item)
+                } else if members[0] == i {
+                    let group = PartNode(kind: .group, key: "g\(scope)/\(String(decoding: bases[i].folded, as: UTF8.self))",
+                                         name: bases[i].name)
+                    group.children = members.map { items[$0] }
+                    next.append(group)
+                }
+            }
+            items = next
+        }
     }
 
     /// Sorts rows level by level, and fills in each row's parts in list order.
@@ -214,7 +287,7 @@ public struct PartCatalog: Sendable {
             switch node.kind {
             case .assembly(let a): catalog.assemblies[a].folded
             case .part(let id): catalog.entries[id].folded
-            case .group, .mcMaster: PartNames.folded(node.name)
+            case .group, .custom, .mcMaster: PartNames.folded(node.name)
             }
         }
     }

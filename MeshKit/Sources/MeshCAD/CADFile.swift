@@ -98,6 +98,26 @@ public final class CADFile: @unchecked Sendable {
         }
     }
 
+    /// The exact area of a part's face (the model's face number), from OpenCASCADE's surface, in
+    /// model units; nil if it can't be measured. A few milliseconds: call it off the main thread.
+    public func faceArea(_ face: Int, ofPart part: Int, model: MeshModel) throws -> Double? {
+        guard let cad = model.cad, cad.partShapes.indices.contains(part) else { return nil }
+        let shape = cad.partShapes[part]
+        let faces = cad.shapes[shape].faces
+        guard faces.contains(face) else { return nil }
+        let area = try lock.withLock { _ throws -> Double? in
+            try Task.checkCancellation()
+            var area = 0.0
+            return MCADShapeFaceArea(document, shape, face - faces.lowerBound, &area) ? area : nil
+        }
+        guard let area else { return nil }
+        let m = cad.partTransforms[part]
+        let linear = simd_double3x3(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z),
+                                    SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+                                    SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+        return area * pow(abs(linear.determinant), 2.0 / 3) // placements may scale (uniformly)
+    }
+
     /// With `lock` held.
     private func mesh(_ level: MeshingLevel, callbacks: CADCallbacks, base: Double, logPrefix: String) throws -> MeshModel {
         try Task.checkCancellation()
@@ -111,9 +131,11 @@ public final class CADFile: @unchecked Sendable {
         guard status == .OK else { throw Self.error(status) }
         try Task.checkCancellation()
         let meshed = ContinuousClock.now
+        // OpenCASCADE reads the geometry in millimeters; lengths show at first in the file's unit.
+        let madeIn = LengthUnit(named: String(cString: MCADLengthUnit(document)))
         let model = try signposter.withIntervalSignpost("STEP model") {
             try CADModelBuilder.model(document, defaultName: defaultName)
-        }
+        }.withDetails(FileDetails(unit: .millimeter, madeIn: madeIn))
         callbacks.report(1)
         let counts = MCADGetCounts(document)
         Diagnostics.log.info("""

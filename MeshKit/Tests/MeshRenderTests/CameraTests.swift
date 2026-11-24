@@ -71,7 +71,7 @@ struct CameraTests {
         camera.fit(Self.scene, aspect: 1)
         let diagonal = 2 * Self.scene.radius
         camera.zoom(by: 1e12, at: .zero, aspect: 1, scene: Self.scene)
-        #expect(abs(camera.halfHeight - 1e-5 * diagonal) < 1e-12)
+        #expect(abs(camera.halfHeight - Camera.closest * diagonal) < 1e-12)
         camera.zoom(by: 1e-12, at: .zero, aspect: 1, scene: Self.scene)
         #expect(abs(camera.halfHeight - 1000 * diagonal) < 1e-6)
     }

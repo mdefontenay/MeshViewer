@@ -24,7 +24,7 @@ struct PartListTests {
         nodes.flatMap { node -> [String] in
             let pad = String(repeating: "  ", count: depth)
             let title = switch node.kind {
-            case .group, .mcMaster: "\(node.name) (\(node.parts.count))"
+            case .group, .custom, .mcMaster: "\(node.name) (\(node.parts.count))"
             default: node.name
             }
             return [pad + title] + outline(node.children, depth + 1)
@@ -59,6 +59,28 @@ struct PartListTests {
     }
 
     // MARK: - Search field
+
+    @Test func groupsFoldIntoGroupsOfGroups() {
+        let catalog = Self.catalog([("Part 1_1", 1, nil), ("Part 1_2", 1, nil), ("Part 2_1", 1, nil),
+                                    ("Part 2_2", 1, nil), ("Plate", 1, nil)])
+        #expect(Self.outline(catalog.tree()) == [
+            "Part (4)", "  Part 1 (2)", "    Part 1_1", "    Part 1_2", "  Part 2 (2)", "    Part 2_1", "    Part 2_2", "Plate",
+        ])
+    }
+
+    @Test func groupingByNameCanBeOff() {
+        let catalog = Self.catalog([("Screw_1", 1, nil), ("Screw_2", 1, nil)])
+        #expect(Self.outline(catalog.tree(options: PartListOptions(groupsByName: false))) == ["Screw_1", "Screw_2"])
+    }
+
+    @Test func customGroupHoldsItsPartsAndLeavesTheRest() {
+        var catalog = Self.catalog([("Plate", 1, nil), ("Rib", 1, nil), ("Screw_1", 1, nil), ("Screw_2", 1, nil)])
+        catalog.setCustomGroups([CustomPartGroup(id: 0, name: "Frame", parts: [0, 1])])
+        #expect(Self.outline(catalog.tree()) == ["Frame (2)", "  Plate", "  Rib", "Screw (2)", "  Screw_1", "  Screw_2"])
+        // Search leaves out members that don't match; an empty group disappears.
+        #expect(Self.outline(catalog.tree(query: PartQuery(parsing: "rib"))) == ["Frame (1)", "  Rib"])
+        #expect(Self.outline(catalog.tree(query: PartQuery(parsing: "screw_1"))) == ["Screw_1"])
+    }
 
     @Test func queryParsesTypedLimits() {
         let query = PartQuery(parsing: "Screw size > 20 volume<1000")

@@ -51,8 +51,8 @@ struct SectionPerformanceTests {
             var gpu: [Double] = [], cpu: [Double] = []
             for frame in 0..<23 {
                 let offset = -2 + 4 * Double(frame) / 22 // across the middle of the bay
-                renderer.setSection(SectionState(plane: SectionPlane(normal: SIMD3(1, 0, 0), offset: offset), fillsCut: fills,
-                                                 showsPlane: false))
+                renderer.setSections([SectionState(plane: SectionPlane(normal: SIMD3(1, 0, 0), offset: offset), fillsCut: fills,
+                                                 showsPlane: false)])
                 let (commands, encode) = try offscreen.render(renderer)
                 if frame >= 3 {
                     gpu.append((commands.gpuEndTime - commands.gpuStartTime) * 1000)
@@ -94,14 +94,14 @@ struct SectionPerformanceTests {
         func plane(_ t: Double) -> SectionPlane {
             SectionPlane(normal: SIMD3(1, 0, 0), offset: range.lowerBound + (range.upperBound - range.lowerBound) * t)
         }
-        renderer.setSection(SectionState(plane: plane(0.5)))
+        renderer.setSections([SectionState(plane: plane(0.5))])
         let (firstCommands, _) = try offscreen.render(renderer)
         let firstFrame = (firstCommands.gpuEndTime - firstCommands.gpuStartTime) * 1000
 
         // Dragging the plane: every frame cuts again.
         var drag: [Double] = [], dragCPU: [Double] = []
         for frame in 0..<40 {
-            renderer.setSection(SectionState(plane: plane(0.3 + 0.4 * Double(frame) / 39)))
+            renderer.setSections([SectionState(plane: plane(0.3 + 0.4 * Double(frame) / 39))])
             let (commands, encode) = try offscreen.render(renderer)
             if frame >= 3 {
                 drag.append((commands.gpuEndTime - commands.gpuStartTime) * 1000)
@@ -115,7 +115,7 @@ struct SectionPerformanceTests {
             let r = p.range(in: model.bounds)
             var moved = p
             moved.offset = r.lowerBound + (r.upperBound - r.lowerBound) * (0.4 + 0.2 * Double(frame) / 19)
-            renderer.setSection(SectionState(plane: moved))
+            renderer.setSections([SectionState(plane: moved)])
             let (commands, _) = try offscreen.render(renderer)
             if frame >= 3 { tilted.append((commands.gpuEndTime - commands.gpuStartTime) * 1000) }
         }
@@ -129,12 +129,32 @@ struct SectionPerformanceTests {
             if frame >= 3 { orbit.append((commands.gpuEndTime - commands.gpuStartTime) * 1000) }
         }
         let triangles = renderer.sectionCutter?.lastTriangleCount ?? 0
+        // Three sections, the X one dragged, the other two still: all seen from their hidden side
+        // (one parity count), and one seen from its kept side (the parity counted again).
+        func threePlanes(yNormal: Double) throws -> [Double] {
+            renderer.setCamera(Camera(target: renderer.camera.target, yaw: Camera.isometricYaw, pitch: Camera.isometricPitch,
+                                      halfHeight: renderer.camera.halfHeight))
+            let center = model.bounds.center
+            let y = SectionState(plane: SectionPlane(normal: SIMD3(0, yNormal, 0), offset: yNormal * center.y), slot: 1)
+            let z = SectionState(plane: SectionPlane(normal: SIMD3(0, 0, 1), offset: center.z), slot: 2)
+            var times: [Double] = []
+            for frame in 0..<40 {
+                renderer.setSections([SectionState(plane: plane(0.3 + 0.4 * Double(frame) / 39)), y, z])
+                let (commands, _) = try offscreen.render(renderer)
+                if frame >= 3 { times.append((commands.gpuEndTime - commands.gpuStartTime) * 1000) }
+            }
+            return times
+        }
+        let facing = try threePlanes(yNormal: -1), mixed = try threePlanes(yNormal: 1)
         print("""
             Section, \(name): turning on \(Self.ms(start, ready)) ms (\(phases)), first frame GPU \(Self.format(firstFrame)) ms; \
             dragging GPU median \(Self.format(Self.median(drag))) ms, worst \(Self.format(drag.max() ?? 0)) ms, \
             CPU encode median \(Self.format(Self.median(dragCPU))) ms; tilted median \(Self.format(Self.median(tilted))) ms; \
-            orbit median \(Self.format(Self.median(orbit))) ms; \(triangles) cut triangles
+            orbit median \(Self.format(Self.median(orbit))) ms; \(triangles) cut triangles; \
+            3 sections dragging GPU median \(Self.format(Self.median(facing))) ms, worst \(Self.format(facing.max() ?? 0)) ms; \
+            one seen from its kept side median \(Self.format(Self.median(mixed))) ms, worst \(Self.format(mixed.max() ?? 0)) ms
             """)
+        #expect(Self.median(mixed) < 1000.0 / 60)
         #expect(Self.median(drag) < 1000.0 / 60)
         #expect(Self.median(dragCPU) < 1)
     }

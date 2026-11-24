@@ -88,6 +88,7 @@ public enum CGNSReader {
             partAssemblies: surface.parts.map { zoneAssembly[$0.zone] }, assemblies: assemblies,
             volumeInfo: info, triangleFlags: triangles.flags)
         mark("surface")
+        if let unit = CGNSUnits.lengthUnit(root) { model = model.withDetails(FileDetails(unit: unit)) }
         if CGNSCells.present(in: zones, faces: faces) {
             // The cells are read on first use, from the same HDF5 file and mapping (`CGNSCells`).
             model = model.withVolumeCells { origin in try CGNSCells.read(hdf5, file, origin: origin) }

@@ -49,6 +49,8 @@ extension CADTests {
         #expect(cad.faceCount == 12)
         #expect(model.fileBounds == BoundingBox(min: .zero, max: SIMD3(25, 20, 30)))
         #expect(model.parts[0].bounds == BoundingBox(min: SIMD3(-12.5, -10, -15), max: SIMD3(-2.5, 10, 15)))
+        // Read in millimeters; the file's own unit (written in millimeters) shows at first.
+        #expect(model.lengthUnit == .millimeter && model.madeInUnit == .millimeter)
     }
 
     @Test func eachTriangleKnowsItsFace() async throws {
@@ -144,6 +146,30 @@ extension CADTests {
         let copies = try await CADFile.open(Self.twoCopies(), defaultName: "two-copies")
         let copyVolumes = try await copies.file.partVolumes(copies.model)
         #expect(copyVolumes.map { abs(($0 ?? 0) - 1000) < 1e-6 } == [true, true])
+    }
+
+    /// The Measure tool's face areas on STEP: exact, from the surfaces, not from the triangles;
+    /// a moved copy measures the same.
+    @Test func exactFaceAreas() async throws {
+        let (file, model) = try await CADFile.open(Self.cylinder(), defaultName: "cylinder")
+        let cad = try #require(model.cad)
+        let areas = try cad.faces(ofPart: 0).map { try #require(try file.faceArea($0, ofPart: 0, model: model)) }.sorted()
+        let expected = [25 * Double.pi, 25 * Double.pi, 100 * Double.pi] // the two ends, the side
+        #expect(zip(areas, expected).allSatisfy { abs($0 - $1) < 1e-6 * $1 })
+        var side: Int?
+        for face in cad.faces(ofPart: 0) where abs((try file.faceArea(face, ofPart: 0, model: model) ?? 0) - 100 * .pi) < 1e-3 {
+            side = face
+        }
+        let sideFace = try #require(side)
+        let meshed = try #require(ElementDetails.measure(.featureFace(part: 0, face: sideFace), model: model).area)
+        #expect(meshed < 100 * .pi - 1e-3) // the triangles cut the curve short
+        #expect(try file.faceArea(cad.faceCount + 5, ofPart: 0, model: model) == nil)
+        let (copies, copiesModel) = try await CADFile.open(Self.twoCopies(), defaultName: "two-copies")
+        let copyCad = try #require(copiesModel.cad)
+        for part in 0..<2 {
+            let total = try copyCad.faces(ofPart: part).reduce(0.0) { $0 + (try copies.faceArea($1, ofPart: part, model: copiesModel) ?? 0) }
+            #expect(abs(total - 600) < 1e-6) // a 10 mm cube
+        }
     }
 
     @Test func meshingAgainKeepsPartsAndFaces() async throws {

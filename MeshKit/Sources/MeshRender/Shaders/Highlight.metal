@@ -11,12 +11,15 @@ using namespace metal;
 struct HighlightFragment {
     float4 position [[position]];
     float2 local; // nodes: position in the dot, -1…1
-    float clip [[clip_distance]]; // Section tool: hidden side clipped, as the scene
 };
 
-static float clipDistance(float3 p, constant MVFrameUniforms &frame) {
-    return frame.clipPlane.w - dot(frame.clipPlane.xyz, p);
-}
+/// The vertex shaders' output: the same, with the Section tool's clip distances (a fragment can't
+/// take them in).
+struct HighlightFragmentVertex {
+    float4 position [[position]];
+    float2 local; // nodes: position in the dot, -1…1
+    float clip [[clip_distance]] [MVClipPlaneCount]; // Section tool: hidden side clipped, as the scene
+};
 
 static float3 placedPosition(float3 p, uint part, constant MVHighlightUniforms &h,
                              const device float4x4 *partTransforms) {
@@ -25,7 +28,7 @@ static float3 placedPosition(float3 p, uint part, constant MVHighlightUniforms &
 
 /// Triangles: `list[first + vertexID / 3]` is the triangle; its corners are pulled through the
 /// index and vertex → node buffers. Not pushed back like the scene's faces, so they win on them.
-vertex HighlightFragment highlight_triangle_vertex(uint vertexID [[vertex_id]],
+vertex HighlightFragmentVertex highlight_triangle_vertex(uint vertexID [[vertex_id]],
                                                    const device packed_float3 *positions [[buffer(MVBufferPositions)]],
                                                    const device uint *vertexNodes [[buffer(MVBufferVertexNodes)]],
                                                    const device uint *indices [[buffer(MVBufferIndices)]],
@@ -35,29 +38,29 @@ vertex HighlightFragment highlight_triangle_vertex(uint vertexID [[vertex_id]],
                                                    const device float4x4 *partTransforms [[buffer(MVBufferPartTransforms)]]) {
     uint triangle = list[h.first + vertexID / 3];
     float3 p = positions[vertexNodes[indices[3 * triangle + vertexID % 3]]];
-    HighlightFragment out;
+    HighlightFragmentVertex out;
     float3 placed = placedPosition(p, h.part, h, partTransforms);
     out.position = frame.viewProjection * float4(placed, 1);
     out.local = 0;
-    out.clip = clipDistance(placed, frame);
+    MVSetClip(out, placed);
     return out;
 }
 
 /// Polygons given by their corners (a volume cell's cut, DESIGN.md §8.6): `list` holds 3 positions
 /// per triangle (model-relative). On the plane itself, so never clipped.
-vertex HighlightFragment highlight_points_vertex(uint vertexID [[vertex_id]],
+vertex HighlightFragmentVertex highlight_points_vertex(uint vertexID [[vertex_id]],
                                                  const device packed_float3 *list [[buffer(MVBufferHighlightList)]],
                                                  constant MVHighlightUniforms &h [[buffer(MVBufferHighlight)]],
                                                  constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]]) {
-    HighlightFragment out;
+    HighlightFragmentVertex out;
     out.position = frame.viewProjection * float4(float3(list[h.first * 3 + vertexID]), 1);
     out.local = 0;
-    out.clip = 1;
+    for (int k = 0; k < MVClipPlaneCount; k++) out.clip[k] = 1;
     return out;
 }
 
 /// Segments: (a, b, part) per instance, a quad `h.size` pixels each side of the line, at its depth.
-vertex HighlightFragment highlight_edge_vertex(uint vertexID [[vertex_id]],
+vertex HighlightFragmentVertex highlight_edge_vertex(uint vertexID [[vertex_id]],
                                                uint instance [[instance_id]],
                                                const device packed_float3 *positions [[buffer(MVBufferPositions)]],
                                                const device uint4 *list [[buffer(MVBufferHighlightList)]],
@@ -69,9 +72,9 @@ vertex HighlightFragment highlight_edge_vertex(uint vertexID [[vertex_id]],
     float3 pb = placedPosition(float3(positions[item.y]), item.z, h, partTransforms);
     float4 a = frame.viewProjection * float4(pa, 1);
     float4 b = frame.viewProjection * float4(pb, 1);
-    HighlightFragment out;
+    HighlightFragmentVertex out;
     out.local = 0;
-    out.clip = clipDistance(vertexID < 2 ? pa : pb, frame);
+    MVSetClip(out, vertexID < 2 ? pa : pb);
     if (a.w <= 0 || b.w <= 0) {
         out.position = float4(0, 0, -2, 1);
         return out;
@@ -92,7 +95,7 @@ vertex HighlightFragment highlight_edge_vertex(uint vertexID [[vertex_id]],
 
 /// Nodes: (node, part) per instance, a round dot of radius `h.size` pixels at the node's depth
 /// (the scene's faces are pushed back, so it shows on them).
-vertex HighlightFragment highlight_node_vertex(uint vertexID [[vertex_id]],
+vertex HighlightFragmentVertex highlight_node_vertex(uint vertexID [[vertex_id]],
                                                uint instance [[instance_id]],
                                                const device packed_float3 *positions [[buffer(MVBufferPositions)]],
                                                const device uint2 *list [[buffer(MVBufferHighlightList)]],
@@ -102,8 +105,8 @@ vertex HighlightFragment highlight_node_vertex(uint vertexID [[vertex_id]],
     uint2 item = list[h.first + instance];
     float3 placed = placedPosition(float3(positions[item.x]), item.y, h, partTransforms);
     float4 p = frame.viewProjection * float4(placed, 1);
-    HighlightFragment out;
-    out.clip = clipDistance(placed, frame);
+    HighlightFragmentVertex out;
+    MVSetClip(out, placed);
     const float2 corners[4] = { float2(-1, -1), float2(-1, 1), float2(1, -1), float2(1, 1) };
     out.local = corners[vertexID];
     if (p.w <= 0) {

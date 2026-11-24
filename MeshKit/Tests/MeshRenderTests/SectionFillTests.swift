@@ -84,7 +84,7 @@ struct SectionFillTests {
         renderer.look(.z)
         if perspective { renderer.setProjection(.perspective) }
         let plane = SectionPlane(normal: SIMD3(0, 0, 1), offset: z - model.origin.z)
-        renderer.setSection(SectionState(plane: plane, showsPlane: false))
+        renderer.setSections([SectionState(plane: plane, showsPlane: false)])
         try offscreen.render(renderer)
         return Scene(renderer: renderer, offscreen: offscreen, model: model, plane: plane)
     }

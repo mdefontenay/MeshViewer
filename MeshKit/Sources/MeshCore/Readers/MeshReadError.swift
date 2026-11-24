@@ -40,6 +40,11 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
     case binaryDXF
     case dwgFile
     case invalidDXF(String)
+    /// Tecplot files.
+    case notTecplot
+    case binaryTecplot
+    case tecplotSolutionOnly
+    case invalidTecplot(String)
     /// Nothing drawable; the skipped items as "SPLINE 12, TEXT 3".
     case emptyDrawing(skipped: String)
 
@@ -107,6 +112,14 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
             skipped.isEmpty
                 ? String(localized: "The drawing has nothing Mesh Viewer can show: no faces, meshes or lines.")
                 : String(localized: "The drawing has nothing Mesh Viewer can show: no faces, meshes or lines. Skipped: \(skipped).")
+        case .notTecplot:
+            String(localized: "This file isn’t a Tecplot file: it doesn’t start with a title, a variable list or a zone.")
+        case .binaryTecplot:
+            String(localized: "This Tecplot file is in the binary format (.plt or .szplt), which Mesh Viewer can’t read yet. Save it again as ASCII Tecplot (.dat), then open it again.")
+        case .tecplotSolutionOnly:
+            String(localized: "This Tecplot file has solution values only, no grid. Open the grid file it belongs to.")
+        case .invalidTecplot(let detail):
+            String(localized: "The file isn’t a valid Tecplot file: \(detail)")
         case .incompleteFile(let expected, let actual):
             String(localized: "The file is incomplete: its header announces \(expected.formatted()) bytes, but the file has \(actual.formatted()).")
         }

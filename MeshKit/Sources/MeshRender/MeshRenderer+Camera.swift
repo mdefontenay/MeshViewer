@@ -20,17 +20,18 @@ extension MeshRenderer {
     public var visibleBounds: BoundingBox {
         guard let model = mesh?.model else { return BoundingBox(min: SIMD3(repeating: -1), max: SIMD3(repeating: 1)) }
         let visible = model.parts.indices.filter { !hiddenParts.contains($0) }
-        let box = model.bounds(ofParts: visible)
-        return box.isEmpty ? model.bounds : box
+        let box = model.bounds(ofParts: visible, edits: edits)
+        return box.isEmpty ? modelBounds : box
     }
 
     /// The scene's bounds for near and far planes: all parts.
     public var sceneBounds: BoundingBox {
-        mesh?.model.bounds ?? BoundingBox(min: SIMD3(repeating: -1), max: SIMD3(repeating: 1))
+        modelBounds
     }
 
     /// Replaces the camera without recording it (Undo, Redo, tests).
     public func setCamera(_ camera: Camera) {
+        cameraWriter = "setCamera(undo/redo)"
         self.camera = camera
         needsFit = false
         requestFrame()
@@ -53,9 +54,16 @@ extension MeshRenderer {
     /// Fits some parts, keeping the direction.
     public func zoom(toParts ids: Set<Int>) {
         guard let model = mesh?.model else { return }
-        let box = model.bounds(ofParts: ids)
+        let box = model.bounds(ofParts: ids, edits: edits)
         guard !box.isEmpty else { return }
         change(.zoomTo) { $0.fit(box, aspect: geometry.aspect) }
+    }
+
+    /// Fits a box of the volume cells (their own coordinates, Cell Quality's bad cells), keeping the direction.
+    public func zoom(toVolumeBox box: BoundingBox) {
+        let shown = edits.box(box, part: -1)
+        guard !shown.isEmpty else { return }
+        change(.zoomTo) { $0.fit(shown, aspect: geometry.aspect) }
     }
 
     /// Turns the picture a quarter turn counterclockwise around the line of sight.
@@ -100,11 +108,43 @@ extension MeshRenderer {
         change(.pan) { $0.pan(dx: dx, dy: dy, viewHeight: geometry.visibleHeight) }
     }
 
-    /// Zooms toward a point of the view (points, y up); `factor` > 1 is closer.
+    /// Zooms toward a point of the view (points, y up); `factor` > 1 is closer. The first event of
+    /// a gesture picks the pivot under the pointer (`ZoomFocus`); the camera is refocused on its
+    /// depth, which doesn't change the image, so the zoom closes in on what's under the pointer.
     public func zoom(by factor: Double, atViewPoint point: CGPoint) {
-        let geometry = self.geometry
+        // The geometry the pointer's coordinates are in: the view's, or the last frame's off screen.
+        let geometry = view == nil ? lastFrameGeometry ?? self.geometry : self.geometry
+        if zoomFocus.begins(at: point, now: motionClock.now) { pickZoomPivot(at: point) }
+        let before = camera.halfHeight
         change(.zoom) {
             $0.zoom(by: factor, at: geometry.cameraNDC(ofViewPoint: point), aspect: geometry.aspect, scene: sceneBounds)
+        }
+        if let trace = CameraTrace.shared {
+            let applied = before / camera.halfHeight
+            trace.line(abs(applied - factor) > 1e-9 * factor ? "zoom(clamped)" : "zoom",
+                       String(format: "factor=%.6f\tapplied=%.6f\tpoint=%.1f,%.1f", factor, applied, point.x, point.y))
+        }
+    }
+
+    /// Starts a zoom gesture's pivot: the last one found right away (only its depth is used), then
+    /// the visible point under the pointer when the GPU has it (a fraction of a millisecond), if
+    /// there is one and the gesture is still going. Over a gap the last pivot stays.
+    private func pickZoomPivot(at point: CGPoint) {
+        CameraTrace.shared?.line("pivot(pick)", String(format: "point=%.1f,%.1f\tgesture=%d", point.x, point.y, zoomFocus.gesture))
+        if let pivot = zoomFocus.pivot {
+            cameraWriter = "pivot(last)"
+            camera.refocus(at: pivot, scene: sceneBounds)
+        }
+        guard let origin = mesh?.model.origin else { return }
+        let gesture = zoomFocus.gesture
+        pickPoint(atViewPoint: point, snap: false, aids: PickAids()) { [weak self] pick in
+            guard let self else { return }
+            CameraTrace.shared?.line("pivot(result)", "hit=\(pick != nil)\tcurrent=\(gesture == zoomFocus.gesture)")
+            guard let pick, gesture == zoomFocus.gesture else { return }
+            let pivot = pick.point - origin
+            zoomFocus.pivot = pivot
+            cameraWriter = "pivot(picked)"
+            camera.refocus(at: pivot, scene: sceneBounds)
         }
     }
 
@@ -113,12 +153,13 @@ extension MeshRenderer {
     public func beginGesture() { isInGesture = true }
     public func endGesture() {
         isInGesture = false
-        if isMoving { motionEnd = .now + Self.edgesDelay }
+        if isMoving { motionEnd = motionClock.now + Self.edgesDelay }
     }
 
     private func change(_ kind: CameraChange, _ body: (inout Camera) -> Void) {
         onCameraChange?(kind, camera)
         needsFit = false
+        if CameraTrace.isOn { cameraWriter = "\(kind)" }
         body(&camera)
         if kind.isContinuous {
             cameraMoved()
@@ -131,26 +172,31 @@ extension MeshRenderer {
     /// until the camera has been still for `edgesDelay`. One task waits for the end, however many
     /// events come; edges come back once, in one frame.
     private func cameraMoved() {
-        motionEnd = .now + Self.edgesDelay
+        motionEnd = motionClock.now + Self.edgesDelay
         isMoving = true
         requestFrame()
         guard motionTask == nil else { return }
+        let clock = motionClock
         motionTask = Task { @MainActor [weak self] in
-            while let wait = self?.timeUntilStill, wait > .zero {
-                try? await Task.sleep(for: wait)
+            while !Task.isCancelled, let wait = self?.checkMotion() {
+                await clock.sleep(for: wait)
             }
-            self?.cameraStopped()
         }
     }
 
-    /// How long until the camera counts as stopped (a gesture in progress: check again later).
-    private var timeUntilStill: Duration {
-        isInGesture ? Self.edgesDelay : motionEnd - .now
+    /// Ends the motion once the camera has been still for `edgesDelay` (a gesture in progress
+    /// doesn't count as still); otherwise, how long to wait before asking again.
+    func checkMotion() -> Duration? {
+        let wait = isInGesture ? Self.edgesDelay : motionEnd - motionClock.now
+        guard wait <= .zero else { return wait }
+        cameraStopped()
+        return nil
     }
 
     private func cameraStopped() {
         let hidden = edgesShown(moving: true) != edgesShown(moving: false)
         isMoving = false
+        motionTask?.cancel()
         motionTask = nil
         if hidden { requestFrame() } // otherwise the last frame is already right
     }

@@ -31,6 +31,16 @@ package struct TriangleList: Sendable {
         }
     }
 
+    /// Turns every triangle over (a, c, b): its 0–1 and 2–0 edges swap, and so do their cut flags.
+    package mutating func turnOver() {
+        for t in 0..<count { corners.swapAt(t * 3 + 1, t * 3 + 2) }
+        for t in flags.indices {
+            let f = flags[t]
+            flags[t] = f & ~(TriangleFlags.cut01 | TriangleFlags.cut20)
+                | (f & TriangleFlags.cut01 != 0 ? TriangleFlags.cut20 : 0) | (f & TriangleFlags.cut20 != 0 ? TriangleFlags.cut01 : 0)
+        }
+    }
+
     /// The lists' flags one after the other, in parallel (lists without flags stay 0); nil if
     /// none has any.
     package static func joinedFlags(_ lists: [TriangleList]) -> SharedArray<UInt8>? {

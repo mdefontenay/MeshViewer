@@ -93,7 +93,7 @@ enum DXFReader {
         } missing: { skipped[reader.types.id(Self.insertName), default: 0] += 1 }
         let skippedItems = skipped.map { FileDetails.Skipped(type: reader.types.names[$0.key].uppercased(), count: $0.value) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type < $1.type }
-        let details = FileDetails(units: units(unitCode), skipped: skippedItems)
+        let details = FileDetails(unit: LengthUnit(dxfCode: unitCode), skipped: skippedItems)
         for layer in 0..<layerCount { segmentCounts[layer] += curveSegments[layer].count / 6 }
         let triangleTotal = triangleCounts.reduce(0, +), segmentTotal = segmentCounts.reduce(0, +)
         guard triangleTotal + segmentTotal > 0 else {
@@ -293,33 +293,6 @@ enum DXFReader {
     static func apply(_ m: simd_double4x4, _ p: SIMD3<Double>) -> SIMD3<Double> {
         let q = m * SIMD4(p, 1)
         return SIMD3(q.x, q.y, q.z)
-    }
-
-    /// $INSUNITS → the unit's name; nil for 0 (unitless) and unknown codes.
-    static func units(_ code: Int) -> String? {
-        switch code {
-        case 1: String(localized: "inches")
-        case 2: String(localized: "feet")
-        case 3: String(localized: "miles")
-        case 4: String(localized: "millimeters")
-        case 5: String(localized: "centimeters")
-        case 6: String(localized: "meters")
-        case 7: String(localized: "kilometers")
-        case 8: String(localized: "microinches")
-        case 9: String(localized: "mils")
-        case 10: String(localized: "yards")
-        case 11: String(localized: "angstroms")
-        case 12: String(localized: "nanometers")
-        case 13: String(localized: "micrometers")
-        case 14: String(localized: "decimeters")
-        case 15: String(localized: "decameters")
-        case 16: String(localized: "hectometers")
-        case 17: String(localized: "gigameters")
-        case 18: String(localized: "astronomical units")
-        case 19: String(localized: "light years")
-        case 20: String(localized: "parsecs")
-        default: nil
-        }
     }
 }
 

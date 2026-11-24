@@ -1,5 +1,6 @@
 import Foundation
 import MeshCAD
+import MeshCore
 import Testing
 @testable import MeshUI
 
@@ -31,7 +32,7 @@ struct ViewerSettingsTests {
     @Test func settingsAreRememberedAndRestored() throws {
         try Self.withStore { store in
             let preferences = ViewerPreferences(store: store)
-            #expect(preferences.isGeneralDefault && preferences.isCameraDefault && preferences.isAppearanceDefault)
+            #expect(preferences.isGeneralDefault && preferences.isFileDefault && preferences.isAdvancedDefault)
             #expect(preferences.rendering.sampleCount == 4)
             #expect(preferences.featureEdgeWidth == 1 && preferences.meshEdgeWidth == 0.5)
             preferences.opensInPerspective = true
@@ -50,13 +51,31 @@ struct ViewerSettingsTests {
             #expect(again.featureEdgeWidth == 2 && again.meshEdgeWidth == 1.25)
             #expect(again.featureEdgesWhileMoving == .never && again.meshEdgesWhileMoving == .always)
 
+            #expect(!again.isGeneralDefault && !again.isFileDefault)
             again.restoreGeneral()
-            #expect(again.isGeneralDefault && !again.isCameraDefault)
-            again.restoreCamera()
-            again.restoreAppearance()
-            #expect(again.isCameraDefault && again.isAppearanceDefault)
+            again.restoreFile()
+            #expect(again.isGeneralDefault && again.isFileDefault)
             let restored = ViewerPreferences(store: store)
-            #expect(restored.isGeneralDefault && restored.isCameraDefault && restored.isAppearanceDefault)
+            #expect(restored.isGeneralDefault && restored.isFileDefault)
+        }
+    }
+
+    /// CAD files start without axis, grid and bounding box, mesh files with them; changes are
+    /// stored per file type and restored by Advanced.
+    @Test func helpersStartPerFileType() throws {
+        try Self.withStore { store in
+            let preferences = ViewerPreferences(store: store)
+            #expect(!preferences.sceneHelpers(for: .step).contains([.axis]))
+            #expect(!preferences.sceneHelpers(for: .stl).contains([.grid]))
+            #expect(preferences.sceneHelpers(for: .msh).isSuperset(of: [.axis, .grid]))
+            #expect(preferences.sceneHelpers(for: .dxf) == .drawingDefaults)
+
+            preferences.setSceneHelpers(.all, for: .stl)
+            #expect(!preferences.isAdvancedDefault)
+            #expect(ViewerPreferences(store: store).sceneHelpers(for: .stl) == .all)
+            #expect(ViewerPreferences(store: store).sceneHelpers(for: .obj) == MeshFormat.obj.defaultHelpers)
+            preferences.restoreAdvanced()
+            #expect(preferences.isAdvancedDefault)
         }
     }
 

@@ -90,7 +90,8 @@ struct TextCursor {
             }
         }
         guard digits else { return nil }
-        if q < end, q.pointee | 0x20 == UInt8(ascii: "e") {
+        // "e" or Fortran's "d" (Tecplot files written with D exponents).
+        if q < end, q.pointee | 0x20 == UInt8(ascii: "e") || q.pointee | 0x20 == UInt8(ascii: "d") {
             var r = q + 1
             var negativeExponent = false
             if r < end, r.pointee == UInt8(ascii: "-") || r.pointee == UInt8(ascii: "+") {
@@ -111,8 +112,8 @@ struct TextCursor {
                 q = r
             }
         }
-        // Numbers end at a space, a line end or a slash (OBJ face indices).
-        if q < end, q.pointee > 0x20, q.pointee != UInt8(ascii: "/") { return nil }
+        // Numbers end at a space, a line end, a slash (OBJ face indices) or a comma (Tecplot).
+        if q < end, q.pointee > 0x20, q.pointee != UInt8(ascii: "/"), q.pointee != UInt8(ascii: ",") { return nil }
         p = q
         let value = Self.scale(mantissa, exponent)
         return negative ? -value : value

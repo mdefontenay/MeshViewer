@@ -9,10 +9,10 @@ behind decisions: `LESSONS LEARNED.md` ("Lessons §n").
 | § | Section | § | Section |
 | --- | --- | --- | --- |
 | 1 | Modules | 7 | C/C++ libraries (OpenCASCADE) |
-| 2 | Data in memory | 8 | Window (8.1 camera, 8.2 parts, 8.3 drawing) |
+| 2 | Data in memory | 8 | Window (8.1 camera, 8.2 parts, 8.3 drawing … 8.7 Measure, 8.8 units, 8.9 Edit) |
 | 3 | GPU and CPU | 9 | Speed targets |
 | 4 | Threading | 10 | Distribution and sandbox |
-| 5 | Reading files (5.1 triangle files, 5.2 feature edges, 5.3 STEP) | 11 | Decisions |
+| 5 | Reading files (5.1 triangle files, 5.2 feature edges, 5.3 STEP … 5.9 Tecplot) | 11 | Decisions |
 | 6 | Quick Look extensions | | |
 
 Principles: (1) **one copy of the data**: memory-mapped files, page-aligned arrays the CPU writes
@@ -164,6 +164,7 @@ octahedral `snorm16 × 2` normals (4 B instead of 12), measured.
 | Section, surfaces and CAD | GPU | Hidden side clipped by the rasterizer (`clip_distance`, every scene pass); fill: stencil parity counted by the surface pass itself (every layer, in front or hidden, flips its part's bit), then the plane where a bit is odd, colored from the tile. OpenCASCADE's exact section curve: not done (Lessons §7) |
 | Picking (selection tool, §8.5) | GPU + a few pixels on the CPU | Surface pass writes (part id + 1, item) to a memoryless MSAA `RG32Uint` attachment; item: meshes the triangle + 1, CAD the face + 1, feature edges / CAD borders / lines their segment + 1 with a kind bit (`MVPick…`). A tile shader copies one sample per pixel to a texture (with a "selected" bit); a pick blits the pixels within the mode's tolerance (≤ 41 × 41) and the CPU looks only at what they show (Lessons §4, §6) |
 | Highlights (hovered, selected elements) | GPU | Same pass, after the scene: triangle lists tinted, segments as thick screen-space quads, nodes as dots; depth read not written, pick image untouched (`Highlight.metal`) |
+| Scene helpers (axis, grid, box, origin, indicator) | GPU | Static buffers per model; grid walls and axis edges chosen on the CPU per frame from the last choice (`AxisPlacement`), labels in the vertex shaders (§8.3) |
 | Selection outline | GPU | Full-screen pass over the id texture, scissored to the selection's screen bounds |
 | Picking volume cells | CPU | BVH over cells, query just behind the surface hit |
 | Cell quality, gradients | GPU (quality: CPU in Double if high-precision, §2.3) | Kernel per cell (gradients Green–Gauss); result is a new field |
@@ -264,7 +265,9 @@ Steps 1 and 2 of 3 done. Step 3: assembly tree, colors and materials, IGES and B
   materials off for now). Assemblies walked to products; each **solid is a part**, named by its own
   label, else its product (`Name 1`, `Name 2`… for several); a product's faces outside solids make
   one more part; unnamed parts get the document's name. Translations run one at a time (global
-  STEP settings); meshing runs concurrently. Units: OpenCASCADE's default (mm).
+  STEP settings); meshing runs concurrently. Units: the geometry is in OpenCASCADE's default (mm);
+  the unit the file was made in (`MCADLengthUnit`, from `FileUnits`: "mm", "INCH") is
+  `FileDetails.madeIn`, the window's first unit (§8.8).
 - **Shapes and parts**: a part's geometry without placement is its *shape*; parts with the same
   geometry (same `TShape`, orientation, kind) share one. A shape's faces (each once) and
   **borders** come from topology (Lessons §3: seams and degenerate edges excluded; each border
@@ -429,8 +432,8 @@ Both build `MSHPart`s (triangle pieces per part) → `MSHSurface.build` → `Ind
   INSERT's layer; the Defpoints layer is never drawn. A missing block counts as a skipped INSERT.
 - **Parts**: one per layer that draws something, in table order, named from the LAYER table, with its
   color (420 true color, else ACI; 7, BYBLOCK and BYLAYER use the palette: `MeshPart.fileColor`) and
-  `startsHidden` when off (negative color) or frozen. `FileDetails`: `$INSUNITS` unit name and the
-  skipped items, shown after the totals under the parts list.
+  `startsHidden` when off (negative color) or frozen. `FileDetails`: the `$INSUNITS` unit
+  (`LengthUnit(dxfCode:)`, §8.8) and the skipped items, shown after the totals under the parts list.
 - **Model lines** (`ModelLines`, `LineBuilder`, MeshCore): segments with two nodes of their own after
   the surface's (not welded), a part per segment and a range per part. `LineBuilder` joins them to a
   surface (or makes a lines-only model with empty triangle arrays), renumbering the surface's parts.
@@ -490,6 +493,52 @@ Section tool will), so opening stays as fast and light as before (§9).
 
 - Not yet: Gmsh element tags, Fluent hanging nodes (parent faces, face tree), cells of 2D files,
   memory of the Fluent read (~250 MB per million hexahedra while it runs: the face records).
+
+### 5.9 Tecplot ASCII (`.dat`, `.tec`)
+
+Result files (FUN3D `_tec_boundary.dat`, Fluent and OpenFOAM exports). Only the mesh is read now;
+the solution variables are located for contours later (§2.5) but not read.
+
+- **Type**: `com.mdefontenay.meshviewer.tecplot` for `.dat`, `.tec`, `.plt`, `.szplt` (Viewer,
+  rank Alternate: `.dat` is generic). Told from other files by content: the first word must be a
+  record (TITLE, VARIABLES, ZONE, FILETYPE…), else "isn't a Tecplot file"; `#!` or NUL bytes:
+  binary Tecplot, a clear message. FILETYPE=SOLUTION files have no grid: a message.
+- **Walk once** (`TecplotLayout`, `TecplotHeader`): records' headers are parsed as text (they're
+  small); each zone's data (FEBLOCK/FEPOINT, BLOCK/POINT, any VARLOCATION, VARSHARELIST,
+  PASSIVEVARLIST, CONNECTIVITYSHAREZONE, polytope face lists, face neighbours) is **located without
+  parsing** (`TecplotValues.skip`): values can end mid-line, so a block's end is found by counting.
+  Fixed-width Fortran lines (the same length and count per line) are jumped over: the end is
+  computed and checked at 16 sampled line ends, read in parallel (a cold file reads only those
+  pages); otherwise values are counted in parallel in a doubling window (a byte scan). A zone
+  must end at a record or the file's end; if the jump guessed wrong, the zone is counted instead.
+- **Read** (`TecplotMesh`, in parallel, pieces counted first so values go straight to their
+  place): x, y, z (by name, else the first variables; z = 0 in 2D) and connectivity of the zones
+  shown, after `MappedFile.readIntoCache` reads their ranges with large `pread`s (faulting a cold
+  mapping page by page was 2× slower). Zones sharing x, y, z share nodes.
+- **Zones → parts** (`TecplotFaces`, `TecplotReader`): each surface zone of the first time step is
+  a part named by its T: triangles, quadrilaterals (a repeated corner makes a triangle: FUN3D),
+  polygons (edges chained per element), IJ-ordered grids. With no surface zone, volume zones
+  (tetrahedra, bricks with Tecplot's collapsed-corner prisms, pyramids and tetrahedra,
+  polyhedra, IJK-ordered) show their outside (`OuterFaces`, polyhedron faces with one element,
+  the six sides), turned over if the closed surface's volume is negative. Line zones aren't shown.
+- **Time steps**: zones grouped by SOLUTIONTIME (STRANDID 0: static), or by a title seen again
+  when no zone has a time; the first step is shown, `VolumeMeshInfo.timeStepCount` gives the
+  count for the sidebar ("· 12 time steps (first shown)").
+- **Volume cells** on first use (`TecplotCells`, §5.8): coordinates and connectivity read again
+  from the offsets found at open, zones in order; IJK zones as hexahedra.
+- **`SolutionFields`** (`MeshModel.fields`): the mapped file, variable names, which are x, y, z,
+  and per zone its step, time, part, counts and per variable its location (nodes, cells) and
+  storage: a BLOCK offset, a POINT offset + stride + column, shared with zone n, or passive.
+  Contours will parse one block in parallel from there. Mapping file nodes to drawn vertices
+  (the surface builder welds by position) is still to do with contours.
+- Not yet: repeated values (`3*1.5`), comment lines inside data, GEOMETRY/TEXT drawn, binary files.
+- Measured (3.0b1, M2 8 GB, test build; first read in the process / second):
+
+| File | Zones | Nodes, faces | Read | Peak memory |
+| --- | --- | --- | --- | --- |
+| `fin_tec.dat` (9 MB, 11 variables) | 3 | 33 k, 60 k | 11–13 ms / 8 ms | 42 MB |
+| `onera_m6_tec.dat` (14 MB) | 2 | 49 k, 94 k | 11–13 ms / 8 ms | 46 MB |
+| FUN3D-style, generated (732 MB) | 6 | 2.9 M, 2.9 M quads | 884 ms (1763 before) / 419 ms | 826 MB |
 
 ## 6. Quick Look extensions
 
@@ -565,7 +614,7 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
    ├─ glass band under the toolbar                 Liquid Glass, over the 3D view
    └─ HStack of GlassPanels (Liquid Glass)         docked, full height, resizable
       ├─ PartsSidebar                              search, options, Show/Hide All, PartsOutline, totals
-      └─ InspectorView                             tabs; View: Selection (§8.5), Section (§8.6); Meshing Control moved to the toolbar (CAD)
+      └─ InspectorView                             section (toolbar icons) + tabs; Display: Section (§8.6), Edit; Measure: Measure (tool §8.7, then Selection §8.5), Cell Quality; Analyze: Contour, Plot, Inflation
 .toolbar { … }   one full-width bar, as in Numbers       Settings { SettingsView }  (§8.4)
 .commands { ViewCommands, EditCommands, QuitCommands }
 ```
@@ -587,6 +636,14 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   Their inner edge resizes them. The window tells the renderer what covers the view (toolbar
   height from the safe area, panel widths); the camera frames the visible rectangle
   (`ViewportGeometry`, Lessons §5). Show/Hide Sidebar (⌃⌘S) and Inspector (⌃⌘I): View menu and toolbar.
+- **Inspector sections**: three icons left of the inspector toggle, in the same toolbar pill, open the
+  inspector on Display (paintbrush, ⌃⌘D), Measure (pencil.and.ruler, ⌃⌘M) or Analyze (chart.stackedarea,
+  ⌃⌘A; none for DXF). Each has tabs (`InspectorSection.tabs`); section and tab per section live in
+  `WindowModel` (per file window). Section tab is grayed on 2D files and drawings. Edit: §8.9. Cell
+  Quality, Contour, Plot and Inflation are empty for now.
+- **MeshUI folders**: `Commands/` (menus), `Document/` (file, Meshing Control), `Window/` (window,
+  viewport, camera), `Sidebar/` (parts), `Inspector/` (sections, tabs, section and selection tools),
+  `Settings/`.
 - **Sidebar** (`PartsSidebar`, `PartsOutline`): a native outline view (10 000 parts stay fast; Finder
   behavior: disclosure triangles, right-click acts on the clicked row without selecting it, Return
   renames) that watches the parts controller itself: new rows only on name, search, sort or limit
@@ -618,7 +675,24 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
 - **Zoom** = `halfHeight` at the target for both projections, so parallel ↔ perspective (⌘5) keeps
   the size. **Parallel by default.**
 - **Zoom toward the pointer** scales the camera about the point under it at the target's depth
-  (perspective: dolly along its ray). Trackpad scroll `exp(0.004 × points)`, pinch
+  (perspective: dolly along its ray). **Zoom pivot** (`ZoomFocus`): the first event of a zoom
+  gesture (or the first after a 250 ms pause, or after the pointer moved 12 pt) picks the visible
+  point under the pointer (`pickPoint`: surfaces, lines, cuts, Cell Quality's bad cells) and
+  refocuses the camera on its depth (`Camera.refocus`: the target moves along the line of sight,
+  the image doesn't change, orbiting then turns around that depth); the pivot is kept for the
+  whole gesture, and a pick that finds nothing (a gap) keeps the last pivot. The zoom limits
+  (1e-6, `Camera.closest`, to 1000 model diagonals) stop a zoom but never reverse it.
+  **One frame on the GPU** (`FrameGate`, `MeshRenderer+Frame`): a frame asked for while one is still
+  drawn isn't encoded but drawn when the GPU finishes, with the camera as it is then; the main thread
+  never waits for a drawable (on a 30 ms scene it waited ~25 ms a frame, the scroll events piled up
+  and arrived merged, the view 2–3 frames behind). **Camera trace** (debugging, off by default:
+  Debug ▸ Record Camera Trace in Debug builds, or `MESHVIEWER_CAMERA_TRACE=1`; `CameraTrace`):
+  `~/Library/Logs/MeshViewer/camera-trace.tsv`, one tab-separated line per scroll / pinch / wheel
+  step (delta, phases, timestamp, pointer), per zoom (factor asked and applied), per camera change
+  with its writer (`zoom`, `orbit`, `pan`, `fit`, `pivot(picked)`, `pivot(last)`, `setCamera(undo/redo)`,
+  `fit(first frame)`…), per frame (interval, drawable wait, encode, bad faces drawn, eye, target,
+  half height, distance, near, far) and its GPU time; deferred frames too. Off: one nil check per
+  call site. Trackpad scroll `exp(0.004 × points)`, pinch
   `exp(magnification)`, wheel ×1.2 per notch eased by a display link (time constant 70 ms) that
   stops when reached. Wheel forward or fingers up zooms **out** by default
   (`ViewerPreferences.scrollZoomDirection`, one setting for trackpad and wheel, Settings ▸ Camera),
@@ -682,6 +756,39 @@ DocumentGroup(viewer:makeReadableDocument:)       one window per file; native ta
   shown brings the faces back.
 - The renderer gets one `DisplayOptions` value, assigned at once (Lessons §4); a change alters only
   uniforms and which passes run, draws at once, rebuilds nothing.
+- **Scene helpers** (`SceneHelperSet` in `DisplayOptions.helpers`): Axis (`ruler`, ⌥⌘4), Grid
+  (`grid`, ⌥⌘5), Bounding Box (`square.dashed`, ⌥⌘6), Origin (`scope`, ⌥⌘7), Axis Indicator
+  (`move.3d`, ⌥⌘8): toolbar toggles and View menu items. Kept **per file** (`ViewerSettings`
+  `SceneHelpersByFile`, by path); a file never changed starts with Settings ▸ Advanced's choice for its type
+  (CAD and surface files: Axis Indicator; mesh files: Axis, Grid, Axis Indicator; DXF: Axis).
+  - Built once per model (and 2D plane) on the first frame that shows one (`SceneHelperBuffers`):
+    round ticks (1, 2, 5 × 10ⁿ, about five per axis) in file coordinates, grid lines per wall, box
+    edges, and an atlas of label text (Core Text, R8, 2 px/pt, one row per label).
+  - Placement (`AxisPlacement`, CPU, ~10 µs a frame, kept from frame to frame in the renderer and
+    passed in `MVHelperFrame.placement`): the **back corner** (per axis, the side away from the
+    camera; it changes only when its wall turns toward the viewer, so in perspective the eye between
+    two walls keeps it) carries the grid on its three walls. Each axis goes on an **outline edge**
+    (one wall beside it faces the viewer, the other away; within 1e-3 of edge-on counts as either),
+    the one on the **wall that faces the viewer most**; ties go to an edge beside a back wall. It stays
+    put until its edge is off the outline by more than 0.02 (≈ 1°) or another wall faces more by
+    0.05 (≈ 3°): so it switches only at face planes and 45° planes, once, never back and forth. No
+    outline edge (perspective, the eye between both pairs of walls): the edge nearest to being one.
+    Decided from the walls' facing, never edge depths (those tie near face planes on thin boxes).
+  - The GPU (`SceneHelpers.metal`) draws from it: the axis fades out as it turns toward the
+    viewer; grid walls also hide within 0.02 of edge-on. Labels in points, every 2ᵏ-th tick so the
+    widest fits, kept inside the visible rectangle along their outward direction; an end label
+    meeting another axis's at a shared corner moves out along its own outward direction until
+    they're clear (`cornerPush`). A frame only fills `MVHelperFrame` and makes ≤ 8 instanced draws.
+  - `AxisPlacementTests` orbits a cube, a long thin, a flat and a long box in 0.5° steps at ten
+    elevations, both projections: grid walls face away, axes on outline edges, ≤ 8 switches per
+    turn, none within 2° of another or back within 10°; ±0.5° steps across a face plane change
+    nothing; the shader reads the CPU's choice (`helper_axis_edges` kernel).
+  - Grid drawn first without depth (the box is behind the model, so the model covers it); box
+    depth tested, not written; axes, labels and markers over everything. Pipelines mask the pick
+    image; no clip distance (the Section plane doesn't cut them); `visibleBounds` ignores them.
+    Depth clamped, so an origin far outside the scene still draws.
+  - 2D (an axis plane): no axis along the normal, the grid on the plane only, box as its rectangle,
+    a two-axis indicator. A tilted plane is treated as 3D.
 
 ### 8.4 Settings
 
@@ -690,9 +797,9 @@ grouped form sized to its content with **Restore Defaults** (disabled when nothi
 
 | Tab | Settings (default) |
 | --- | --- |
-| General (`gearshape`) | New windows: Projection (Parallel), Show Faces / Mesh Edges / Feature Edges (Faces). STEP files: Meshing level (Medium); the level chosen for a file wins. The toolbar's Perspective, Faces and edge buttons and Meshing Control write these too: Settings always shows what the next window or file gets |
-| Camera (`rotate.3d`) | Rotation: Free or Turntable (Free). Scroll up to: Zoom out or Zoom in (Zoom out) |
-| Appearance (`paintbrush`) | Background: Automatic, Light, Dark. Anti-aliasing (on, 4×). Feature edge width (1 pt) and mesh edge width (0.5 pt), 0.25–3 pt. While the camera moves, hide feature edges / mesh edges: Automatically, Always, Never (Automatically) |
+| General (`gearshape`), the whole app | Theme: Automatic, Light, Dark (Automatic; `NSApp.appearance`). Anti-aliasing (on, 4×). Camera: Rotation Free or Turntable (Free), Scroll up to Zoom out or Zoom in (Zoom out). Feature edge width (1 pt) and mesh edge width (0.5 pt), 0.25–3 pt. While the camera moves, hide feature edges / mesh edges: Automatically, Always, Never (Automatically). STEP files: Meshing level (Medium); the level chosen for a file wins, and Meshing Control writes it too |
+| File (`doc`), what a file starts with | Viewport background: Automatic, Light, Dark. Default unit for files that don't say theirs (No Unit); the toolbar's unit wins per file. New windows: Show Faces / Mesh Edges / Feature Edges (Faces); the toolbar writes these too |
+| Advanced (`gearshape.2`), per file type | File type picker (`MeshFormat`) and Show Axis / Grid / Bounding Box / Origin / Axis Indicator for it (`ViewerPreferences.sceneHelpers(for:)`, key `SceneHelpersByFormat`). Defaults: STL, OBJ, PLY, STEP show the Axis Indicator only; UGRID, Fluent/Gmsh, CGNS, Tecplot show Axis, Grid, Axis Indicator; DXF the Axis only. What a file last showed wins |
 
 - `ViewerPreferences.shared` (`@Observable`, MeshUI) holds them; each property writes its
   `UserDefaults` key in `didSet` (through `ViewerSettings.store`, so tests use their own suite).
@@ -754,35 +861,50 @@ and Node if it has lines.
 
 ### 8.6 Section tool
 
-The inspector's View tab, **Section** group (`SectionInspector`, `SectionController`, per window):
-an on/off switch (also View ▸ Section Plane, ⌘K), X / Y / Z (the plane across that axis through
-the model's middle; the same axis again keeps it), the **pencil** (exact control: shows editable
-**Origin** and **Normal**, X Y Z each, in file coordinates, at any orientation; the normal is made
-unit on entry, zero refused; each edit one Undo step; the origin stays on the plane when it moves),
-**Flip** (the other side hidden), a Position slider in file coordinates, **Fill Cut**
-(every model, on), **Show Plane** (on). The side the normal points to is always hidden. Every change
-is one Undo step ("Undo Move Section"); a drag, one step. Not offered on flat models and drawings.
+The inspector's Display ▸ **Section** tab (`SectionInspector`, `SectionPanel`, `SectionController`,
+per window): a full-width **New Section** button, then up to **3 sections** (`SectionState.limit`),
+a divider above each, each a disclosure group (new ones expanded and on) with its color dot, name
+and on/off switch, then X / Y / Z (the plane across that axis through the model's middle; the same
+axis again keeps it), the **pencil** (exact control: shows editable **Origin** and **Normal**, X Y Z
+each, in file coordinates, at any orientation; the normal is made unit on entry, zero refused; each
+edit one Undo step; the origin stays on the plane when it moves), **Flip** (the other side hidden),
+a Position slider in file coordinates, **Fill Cut** (every model, on), **Show Plane** (on). New
+sections take the first free name ("Section 1, 2, 3"), the first free color (blue, orange,
+purple: `SectionState.colors`, by slot; the slot is also its place on the GPU and stays with the
+section) and the first axis no other section is across. At 3 the button is disabled. Rename:
+double-click the name (Return commits, Esc cancels) or Rename in the header's context menu;
+Delete there too. Add, delete, rename, on/off and every plane change are one Undo step each; a
+drag, one step. The sections are remembered per file path with the other view state
+(`ViewerSettings.sections(forFile:)`, `StoredSection`, file coordinates, saved with each Undo
+step). **View ▸ Section Plane (⌘K)**, checked when any section is on: turns every section off
+(remembering which were on), then those back on; with no section, adds one. The side the normal
+points to is always hidden; the model shown is what lies on the kept side of **every** section
+that's on. Not offered on flat models and drawings.
 The inspector's tab content scrolls: taller than the window, it made the panels taller than the
 window, and SwiftUI moved the whole layout (sidebar, 3D view) down (Lessons §9).
 
 - **The plane** (`SectionPlane`, MeshCore): unit normal toward the hidden side and an offset,
-  model-relative. Drawn as a square as wide as the model's diagonal, at a fixed depth inside the
+  model-relative. Drawn as a square as wide as the model's diagonal, in its section's color, at a fixed depth inside the
   depth range (its corners reach beyond the model's sphere, where the near and far planes cut
   them, Lessons §7): a faint accent tint only where nothing is drawn (`backgroundOnly` depth
   state), stronger under the pointer, then a thin border over everything; never picked. **Dragging its border**
-  (8 pt) moves it along its normal (the drag's part along the normal's image; facing the camera,
+  (8 pt; with several, the nearest border under the pointer, which alone is tinted stronger) moves that section along its normal (the drag's part along the normal's image; facing the camera,
   up and down); **⌥-drag** tilts it about the axis of the plane across the drag (0.008 rad/pt, as
   the orbit), through the square's center. A click on the border is a normal click.
-- **Clipping**: `MVFrameUniforms.clipPlane`, a `clip_distance` in every scene vertex shader
-  (faces, feature edges, lines, highlights): free, nothing rebuilt; hidden and selected parts work
-  as before.
+- **Clipping**: `MVFrameUniforms.clipPlanes[3]` (a section's plane in its slot, (0, 0, 0, 1) in
+  empty slots), three `clip_distance`s in every scene vertex shader (faces, feature edges, lines,
+  highlights; `MVSetClip`): free, nothing rebuilt; hidden and selected parts work as before. A
+  fragment can't take clip distances in, so each such vertex output has its own struct
+  (`…Vertex`). Each plane's cut and fill are clipped by the **other** planes only (`options.w`:
+  its own slot), never by their own: they lie on it.
 - **Volume meshes** (cells, §5.8): turning Section on the first time reads the cells, sorts them
   by Morton code into clusters of 64 with boxes (`CellClusters`, parallel radix sort; 12 B per
   cell, 24 B per cluster) and wraps everything for the GPU (`SectionCutter`, no copy), in the
   background ("Reading the volume cells…"). Each plane change encodes four kernels before the
   frame (`Section.metal`): reset; clusters crossed → list and indirect dispatch; cut (convex
   polygon from the crossed edges, corners sorted by angle; polyhedra from their faces' edges, up
-  to 16 corners); clamp the draw. The plane is nudged 1e-6 of the model's size off the nodes
+  to 16 corners); clamp the draw; each plane has its own output (list, control, triangles, made
+  the first time that slot cuts) and only planes that moved cut again. The plane is nudged 1e-6 of the model's size off the nodes
   (Lessons §7). The cut is drawn flat, lit from both sides, in a light neutral color, with the
   **cells' edges always shown** (fan diagonals flagged like `TriangleFlags`). Orbiting only draws
   it again. The output starts at 8 × cells^(2/3) triangles and doubles when a cut doesn't fit
@@ -807,6 +929,15 @@ window, and SwiftUI moved the whole layout (sidebar, 3D view) down (Lessons §9)
   shapes behind the cut, which looked like faces left in front of the plane (Lessons §7). The
   part table gives the color, so selected and hovered tints follow; hidden parts aren't drawn,
   so they don't count. It's picked as that part with no element.
+  **Several planes**: the parity counted with the surfaces clipped by every plane is the parity of
+  the eye's ray between where it enters the part shown (on a plane facing the camera: the cut
+  seen) and where it leaves it. When every plane is seen from its hidden side, the ray never
+  leaves, so it's right, and every plane's fill (clipped by the others) uses the same stencil. A
+  plane seen from its kept side lets the ray leave through it, inside material: the layers beyond
+  weren't counted and the cut showed empty. Then the surfaces are drawn once more, clipped only
+  by the planes seen from their hidden side, counting and drawing nothing (`parityOnly`: depth test
+  never passes, stencil flipped on depth fail), and the scene pass counts nothing
+  (`MeshRenderer.parityFrame`). One extra pass at most, whatever the number of planes.
   **Outline**: with feature edges shown, a full-screen pass after the scene (`section_outline_fragment`,
   scissored to the model, sharing the selection outline's pass) reads the pick image and draws,
   centered on each border of a part's fill (against another part's fill, a surface or the
@@ -823,8 +954,9 @@ window, and SwiftUI moved the whole layout (sidebar, 3D view) down (Lessons §9)
   "material" is the fluid; its body is a hole); the others in each part's color. Surfaces are
   drawn grouped by bit while the fill is on (8 lists, `fillSpans`).
 - **Selection**: the cut writes part 0 and `MVPickSectionBit | cell + 1` to the pick image; Cell
-  mode picks `MeshElement.volumeCell`, highlighted by its cut polygon (CPU, `SectionCut`, made
-  again when the plane moves); the inspector shows its number, zone, type, nodes or faces,
+  mode picks `MeshElement.volumeCell`, highlighted by its cut polygons, one per plane that cuts it,
+  each clipped by the other planes (CPU, `SectionCut`, `SectionPlane.clip`, made again when a
+  plane moves); the inspector shows its number, zone, type, nodes or faces,
   volume and center (`SectionCut.volume`). Other modes ignore the cut.
 - Measured (3.0b1, M2, Debug test build with optimized MeshCore, 2560 × 1664, 4× MSAA, GPU time per
   frame, median while dragging / worst; CPU encode 0.04–0.05 ms): Gmsh 6 M tetrahedra 2.9 / 5.7 ms
@@ -837,8 +969,201 @@ window, and SwiftUI moved the whole layout (sidebar, 3D view) down (Lessons §9)
   M6 full: cells 457, clusters 321); pipelines built once per app, in the background (volume
   meshes: with the cells; other models: when a file that can be cut is loaded, since their fill
   is drawn in the very first frame).
+- Several sections, measured (3.0b1, same setup, median / worst while one of three is dragged):
+  6 M tetrahedra 1.96 / 3.75 ms (one plane: 2.18 / 4.30), one seen from its kept side 1.97 / 4.02;
+  10 M hexahedra 2.65 / 4.64 (one: 2.58 / 4.70); STL 10 M triangles with the fill 7.67 / 9.21 ms
+  (one: 10.3 / 12.2; less of the model drawn), one seen from its kept side 14.9 / 15.4 ms (the
+  extra parity pass: ~5–7 ms on 10 M triangles, nothing on small models).
 - Not yet: OpenCASCADE's exact section curves on release, fill color per CFD zone, cut colored by
-  part or zone, several planes, Measure/Analyze on the cut.
+  part or zone, Analyze on the cut (Measure picks points on it, §8.7).
+
+### 8.7 Measure tool
+
+The inspector's Measure ▸ **Measure** tab, top part (`MeasurePanel`, `MeasureController` and
+`+Overlay`, `WindowModel+Measure`, per window); what's selected (`SelectionInspector`) follows
+below it, where Measure Selected will go. A segmented control **Distance | Angle | Area**; for
+Area a second one, **Face | Cell | Polygon** (STEP: Face | Polygon; drawings: polygon only, no
+control), Face first. **Snap to vertices** and **From origin** (the file's (0, 0, 0) is the first
+point; both grayed for faces). A result card: the mode, the value (Distance with ΔX, ΔY, ΔZ and
+**Show X, Y, Z in the view**; Area of faces: the total, and on STEP "Exact, from the CAD surface"),
+**Clear**, and one hint line saying what to click next. Clicking a value copies it as shown
+(plain minus and space), "Copied …" replaces the hint for 1.5 s.
+
+- **Active** while the inspector is shown on Measure ▸ Measure (`WindowModel.isMeasuring`); **View ▸
+  Measure (⌃⌘M)** is checked then: on, it opens that tab; off, the inspector goes back to what it
+  showed (hidden if it was). While active a click picks instead of selecting, the selection
+  tool's hover stops, **Esc** clears the measurement (not the selection), Return or a double-click
+  finishes a polygon. Switching away or hiding the inspector keeps the measurement, drawn nowhere.
+- **Feel**: hovering picks what a click would (one pick in flight, the latest position next, as
+  the selection tool): the target is drawn (a hollow ring on the surface; a bigger filled dot when
+  snapped) and, while picking, the measurement is drawn as it would be with that point: lines to
+  it dashed, the value live. A finished measurement stays until Clear or the next click starts a
+  new one. Its points can be **dragged** (open hand within 7 pt; each move picks again, snapping
+  if on, so a point only lands on what's visible; off the model it stays). A press on a point that
+  doesn't move is a click.
+- **Picking points** (`MeasurePicker`, `MeshRenderer.pickPoint` → `MeasurePick`): the same GPU patch
+  copy as the selection tool (2 pt; 28 pt when snapping), then only the element it shows: the
+  pointer's ray meets that triangle (meshes), the triangles of that CAD face (nearest hit on the
+  kept side of the planes), a line or CAD border segment (its point nearest the ray), or a
+  section's cut or fill (where the ray enters the part every plane keeps; a CFD fill writes
+  `MVPickSectionBit` with no cell so it isn't background). Hidden parts, clipped sides and what's
+  behind a filled cut aren't in the pick image, so they're never picked. **Snap**: the Mesh Node
+  pick (meshes) or Feature Node (CAD vertices, through the selection tool's `CADBorderIndex`,
+  asked for with `SelectionController.prepare(for:)`; drawing line ends); a node on a plane's
+  hidden side doesn't count; nothing within 7 pt: the surface point. 10 M triangles: 0.24 ms
+  (surface), 1.6 ms (snap), median of 20 (3.0b1, M2, speed pass).
+- **Area of faces**: the selection tool's Feature Face (STEP: the file's face; meshes: the region
+  bounded by feature edges, from `FeatureTopology`, built in the background when first needed:
+  "Finding feature faces…") or Cell pick, highlighted by its highlight code (lighter under the
+  pointer, depth tested). A click measures the face at once from its triangles in the background
+  (`ElementDetails`); ⇧/⌘-click adds or removes a face (total in the card, each face labeled). On
+  STEP the exact area follows (`CADFile.faceArea` → `MCADShapeFaceArea`, OpenCASCADE's
+  `BRepGProp::SurfaceProperties`, a few ms per face, scaled by the placement).
+- **Results** (`MeasureResult`, `MeasureFormat`, MeshCore) in file coordinates, Double: the angle by
+  `atan2(|u × v|, u · v)`; the polygon's area as the length of its vector area (non-flat and
+  concave polygons work). Text in the window's unit (`MeasureFormat(display:)`, §8.8) with about
+  five significant digits at the model's size in that unit (`4 − ⌈log10 diagonal⌉` decimals, 0–9;
+  areas from the diagonal squared, volumes cubed), angles 2 decimals.
+- **Drawing** (`MeasureOverlay` built by the tool, drawn by `MeshRenderer+Measure`, `Measure.metal`):
+  measured and hovered faces first (highlight pipelines, depth tested), then over everything (no
+  depth test, the pick image untouched): the polygon's tint (accent 18 %), lines (one instance
+  each: width, color, dashes; a white halo under most), points (dot with a ring: picked accent
+  9 pt, target hollow 10 pt, snapped 13 pt) and labels (Core Text into a small texture per text,
+  reused while the text stays, at the display's scale). **Distance**: the line, its value at the
+  middle and, unless hidden, the X, Y, Z legs of the box between the points (X from the first
+  point, then Y, then Z; `MeasureGeometry.legs`, zero legs left out) in the axis indicator's colors,
+  each with a small label in its color ("ΔX 12.3 mm"). **Angle**: the two sides and an arc of 0.3 ×
+  the shorter side (`MeasureGeometry.arc`, 32 pieces) with the value just outside it on the
+  bisector. **Area**: the sides (closed when finished), tinted, the value at the corners' mean;
+  faces: each face's area at its center. Labels and points keep their size on screen, so they
+  read the same in parallel, perspective and 2D; the arc and legs scale with the model.
+  A frame with the overlay: no measurable GPU change on 10 M triangles (11.63 ms either way).
+
+### 8.8 Units
+
+- **The file's unit** (`LengthUnit`, MeshCore; `FileDetails.unit`, `MeshModel.lengthUnit`): what the
+  coordinates are in. DXF `$INSUNITS`, CGNS `DimensionalUnits_t` (`CGNSUnits`: base, else zone, else
+  grid coordinates; the second of five 32-character names), STEP millimeters (with `madeIn`, the
+  file's own unit, §5.3). Other formats have none. Units offered: µm, mm, cm, m, km | mil, in, ft,
+  yd, mi (`LengthUnit.groups`); others (DXF parsecs…) count as none.
+- **The window's unit** (`WindowModel.lengthDisplay`, a `LengthDisplay`: file unit + shown unit):
+  the toolbar pull-down (`LengthUnitMenu`, after Selection Mode) shows its symbol (a ruler for No
+  Unit); items spelled out, a check on the current one, then Change Default Unit… (Settings ▸
+  File ▸ Units, `ViewerPreferences.settingsTab`). First unit: the one last chosen for the file
+  (`ViewerSettings.lengthUnit(forFile:)`, "" for No Unit), else `madeInUnit`, else Settings'
+  default (No Unit at first). A file meshed again keeps it.
+- **Display only.** `LengthDisplay.scale` = file unit ÷ shown unit, 1 when either is unknown (so for
+  a file without a unit, choosing one names its numbers). Lengths × scale, areas × scale², volumes
+  × scale³, typed values ÷ scale (`fileLength`). Points, planes and the GPU data stay in file units.
+  Followed by Measure (`MeasureController.display`), the selection numbers (`SelectionInspector`),
+  the Section Origin fields and position (`SectionController.lengthDisplay`), and the axes
+  (`MeshRenderer.lengthDisplay`): ticks at round values in the shown unit, placed back in file
+  units, titles "X (mm)" (the indicator keeps bare letters). A unit change rebuilds only the
+  helpers' small buffers, on the next frame that shows them.
+
+### 8.9 Edit tool
+
+The inspector's Display ▸ **Edit** tab (`EditInspector`, `EditController`, per window): three
+disclosure groups, expanded at first, a divider below each: **Translate** (Offset X, Y, Z in the
+window's unit, §8.8), **Rotate** (axis X Y Z, angle 90°, pivot Origin | Center), **Mirror** (axis,
+across the plane perpendicular to it, with the hint "X becomes −X, across the YZ plane."; pivot);
+each with a line saying what it applies to and **Apply**. Their values stay while the window is
+open (`EditController.drafts`, one per kind; internally Translate is `ModelEdit.Kind.move`). Below, **Changes**: the applied edits in order ("Rotate 90° about Z ·
+Center · Wing"; "No changes yet"), **Undo** and **Reset**, **Show Original Edges**.
+
+- **Target**: the selected parts (the sidebar's selection); none selected: the whole model, which
+  also moves a volume mesh's cells. **Center** is the middle of the target's box where it's shown
+  when applied, stored in the edit (`ModelEdit.pivotPoint`, file coordinates), so replays match.
+  On 2D models a rotation turns only about the plane's normal, a mirror never across the plane.
+- **Undo**: Apply ("Translate", "Rotate", "Mirror"), the list's Undo ("Remove Rotate") and Reset ("Reset
+  Changes") are one Undo step each. The list is remembered per file (`ViewerSettings.edits(forFile:)`,
+  JSON of `[ModelEdit]`, key `EditsByFile`); a file meshed again keeps it.
+- **Nothing rewritten** (`EditTransforms`, MeshCore): the list's product per part, Double, relative
+  to the model's origin, applied after a CAD placement; the volume cells' own (whole-model edits).
+  The renderer (`MeshRenderer+Edit`) writes 64 B per part (`MVBufferPartTransforms`): CAD parts
+  already draw through it; meshes set `MVFrameUniforms.reserved.y` and draw runs of parts sharing a
+  transform (`EditTransforms.groups`, `drawSpans`/`fillSpans` split there) with the run's part in
+  `MVBufferDrawPart`; feature edges, lines and highlights read their segment's part, so they don't
+  split. Unedited meshes skip the multiply (same frame time).
+- **Mirrors**: the winding reverses, so the normal goes through the transform and turns when its
+  determinant is negative (`MVMoveNormal`): two-sided shading lights the same side. No culling, and
+  the fill's stencil parity ignores orientation.
+- **What follows**: bounds (`modelBounds`: moved part boxes' corners, exact for quarter turns,
+  mirrors and moves, a little loose for other angles), Fit, Zoom To, near/far, axes and grid
+  (rebuilt), outlines' scissor, the fill's part boxes; picking (GPU pick image as drawn; nodes and
+  edges projected through `shownTransforms`; Measure's rays meet triangles where they're shown);
+  `ElementDetails` (`edits:`), the selection's numbers; Measure points carry their part
+  (`MeasurePick.part`, −1 the volume cut) and move with it (`EditTransforms.carry`); sections stay
+  in space: the cut kernels get the plane in the cells' coordinates (`volumePlane`), the cut is drawn
+  through `MVBufferVolumeTransform`; the Section tab's axis buttons and sliders span the moved box.
+  Edits on selected parts of a volume mesh move those boundaries only, not the cells.
+- **Show Original Edges**: the moved parts' feature edges (CAD borders) with their stored transforms,
+  ink color at 40 %, over everything, never picked (`referenceEdge` pipeline).
+- Measured (3.0b1, M2, 2560 × 1664, 4× MSAA, speed pass): an edit + its frame 11.3 ms on 10 M
+  triangles (frames 11.6 → 11.5 ms), 2.8 ms on 1000 parts with 500 mirrored, 2.8 ms on 10 M
+  hexahedra cut (cut again in the frame; 1.63 → 1.65 ms).
+
+### 8.10 Cell Quality
+
+The inspector's Measure ▸ **Cell Quality** tab (`QualityPanel`, `QualityHistogram`, `QualityController`,
+per window; `QualityLegend` in the 3D view). **Mesh files only** (`volumeInfo`, not CAD, not
+drawings): STEP, STL, OBJ, PLY and DXF gray the tab (still clickable) and the panel says why in
+one line. Volume meshes check their **volume cells** (tetrahedra, pyramids, prisms, hexahedra;
+polyhedra skipped and counted); files without them (2D meshes, surface meshes) check their
+**triangles and quadrilaterals** (`SurfaceCells`: the file's faces found again from the triangles
+and their `sameFace` flags, polygons skipped; a reference normal when ≥ half the vector area
+agrees, which signs areas and Jacobians so a flipped 2D cell shows as inverted).
+
+- **Panel**: a Measure menu (Skewness, Aspect Ratio, Scaled Jacobian, Volume or Area), the
+  histogram (64 bins, each bar in the color the view gives its values, square-root heights so a
+  few bad cells show, the bad side shaded, the threshold a line; click or drag sets the threshold,
+  rounded to 3 digits; VoiceOver adjusts it by a bin), the scale's ends, Min / Mean / Max, "Bad if
+  > / < / ≤ [field]" (volumes and areas in the window's unit), "N bad cells (x %)", "N cells
+  checked · N polyhedra skipped", an orange warning with the inverted count, **Show Bad Cells**,
+  **Color by Quality**, **Zoom to Bad Cells**. Thresholds are per measure (defaults 0.9, 100, 0.2, 0).
+  Not Undo steps (view options).
+- **Measures** (`CellQuality`, MeshCore, Double: the reference; `Quality.metal`, Float, the same
+  tables): equiangle skewness (worst face; θe 60° / 90°); longest over shortest edge (capped 1e9;
+  log scale); scaled Jacobian (smallest corner determinant of unit edges, tet √2, prism 2/√3,
+  pyramid base corners √2, at most 1; surface: corner sines against the normal, triangles 2/√3);
+  signed volume Σ (face center − cell center) · face vector area / 3. Inverted: volume (2D: area) ≤ 0,
+  counted in every pass. Not offered: Orthogonal Quality and non-orthogonality need each cell's
+  neighbours (matching ~60 M faces on 10 M hexahedra), not cheap.
+- **GPU** (`QualityEngine`, MeshRender, main actor, operations queued one after another since
+  they share the sums' buffers): the cells wrapped without a copy (volume: §5.8's arrays, read on
+  first use by the same loader; surface: `SurfaceCells` and the model's positions). Each measure
+  gets a shared float buffer (made the first time it's chosen, then kept; skipped cells hold the
+  NaN bit pattern, compared as bits: fast math drops `isnan`). Kernels run 256 threads per group,
+  at most 2048 groups, each thread looping over cells: measure + min / max / sum / checked /
+  inverted (SIMD then threadgroup sums, one atomic each per group; floats min/maxed as ordered
+  bits), histogram (threadgroup bins), count (bad cells for the threshold), box (Zoom), bad faces
+  (one atomic per SIMD group). Only `MVQualityStats` (~400 B) is read back; values never.
+- **View** (`MeshRenderer+Quality`, `QualityDisplay`): the colors read the same buffer. Volume
+  meshes: the section's cut is colored (`section_cut_fragment`) and Color by Quality turns a
+  section on if none is (⌘K's behavior); Show Bad Cells hides the boundary and draws the bad
+  cells' faces (made by the count when it's on, sized from the count, at most 16 M triangles,
+  "Too many bad cells…" beyond), flat, two-sided, with their edges, clipped by the sections, where
+  the Edit tool shows the volume; the cut keeps only bad cells. Others: `surface_quality_fragment`
+  (its own pipeline, so the usual pass has no `discard`) colors faces by their cell, or drops the
+  good ones. Good blue → teal → green → yellow → bad red (`QualityColors`, `MVQualityRamp`), on
+  the histogram's scale. Bad cells are picked like cut cells (Cell mode) and highlighted by their
+  faces when no cut shows them; the inspector adds the selected cell's Skewness, Aspect ratio,
+  Scaled Jacobian (CPU, `QualityController.values`).
+- **Flow**: the tab's first appearance reads the cells (or finds the surface cells) and builds
+  the kernels in the background, then measures; a measure switch measures once (later: nothing);
+  a threshold change counts again (one count in flight, the latest next) and redraws at once.
+- Measured (3.0b1, M2, speed pass, Debug test build with optimized MeshCore; frames 2560 × 1664,
+  4× MSAA, GPU median while orbiting):
+
+| Mesh | First time (cells read + GPU) | Switch (new / computed before) | Threshold | Frame: cut / colored / bad cells only |
+| --- | --- | --- | --- | --- |
+| Gmsh 6 M tetrahedra | 104 ms (42 + 58) | 13–16 / 0.6 ms | 0.5 ms | 1.8 / 1.7 / 1.1 ms |
+| UGRID 10 M hexahedra | 559 ms (440 + 117) | 33–48 / 3.8 ms | 0.8 ms | 1.8 / 1.7 / 1.3 ms |
+| `onera_m6_full.cgns` | 750 ms (668 + 81) | 33–37 / 0.9 ms | 0.8 ms | 1.6 / 1.2 / 13.0 ms (746 k bad cells > 0.5, 5.8 M triangles; 29 ms to make) |
+
+  ONERA M6 against the CPU reference (test): skewness and aspect ratio differ by at most 8e-7, the
+  same bad counts (1334 > 0.9; 2 281 680 > 100).
+- Not yet: Orthogonal Quality and non-orthogonality, polyhedra, quality per zone, an export of bad cells.
 
 ## 9. Speed targets
 
@@ -851,7 +1176,7 @@ ms after the open started" (`/usr/bin/log stream --predicate 'subsystem == "Mesh
 | --- | --- |
 | Launch to first window frame | < 400 ms cold, < 200 ms warm — **145–186 ms** warm to "finished launching" (Debug), OpenCASCADE 3–4 ms (was 16–19); + 0.28 s once after each install (was 0.57) |
 | Open: STEP | No target — **measured** `nose_cone_avbay.step` (16.5 MB, 289 parts, 273 shapes, 5793 faces, 170 k triangles drawn, 156 k stored): 3.12–3.17 s (translate 2.0, mesh 1.05, model 0.04; before step 2: 3.08–3.14 s); `onera_m6.step`: 36 ms warm, 88 ms first (before step 2: 35 / 105 ms) |
-| Section: dragging the plane | Smooth (< 16.7 ms GPU) on the biggest meshes, no CPU work per frame — **measured** 6 M tetrahedra 2.9 ms, 10 M hexahedra 2.5 ms, ONERA M6 full 1.1 ms (median), CPU 0.05 ms (§8.6) |
+| Section: dragging the plane | Smooth (< 16.7 ms GPU) on the biggest meshes, no CPU work per frame — **measured** 6 M tetrahedra 2.2 ms (3 sections 2.0), 10 M hexahedra 2.6 ms (2.7), ONERA M6 full 1.2 ms (2.0), STL 10 M triangles 10.3 ms (3 sections 7.7; one seen from its kept side 14.9) (median), CPU 0.05 ms (§8.6) |
 | First read of volume cells | Off the main thread, once per file; opening unchanged — **measured** 10 M cells: CGNS 403 ms cold / 156 ms cached, UGRID 615 / 203 ms; 1 M Fluent hexahedra 193 / 131 ms (§5.8) |
 | STEP level change | Background, with progress — nose cone, no translation: Very Coarse 0.49 s (78 k triangles), Coarse 0.71 s (110 k), Medium 1.07 s (170 k), Fine 3.0 s (377 k), Very Fine 12.9 s (1.24 M); ~2 of 8 cores busy (Lessons §3) |
 | Hide Face | Next frame (< 8 ms) — **measured** off-screen, nose cone, 2560 × 1664: 4.7 ms (CPU encode 0.29 ms for 289 parts, GPU 3.5 ms); two boxes 0.3 ms |

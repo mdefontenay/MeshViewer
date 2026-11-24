@@ -17,43 +17,47 @@ extension MeshRenderer {
     /// A bit with more parts than this isn't searched per pixel.
     static let fillPartLimit = 128
 
-    /// Surface models (no volume cells) with Fill Cut: the stencil parity fill. Volume meshes
-    /// show their cut cells instead.
+    /// Surface models (no volume cells) with Fill Cut on a plane: the stencil parity fill. Volume
+    /// meshes show their cut cells instead.
     var fillsSurfaces: Bool {
-        guard let section, section.fillsCut, display.faces, let mesh else { return false }
+        guard sections.contains(where: \.fillsCut), display.faces, let mesh else { return false }
         return mesh.model.volumeCells == nil
     }
 
-    /// The plane, where the parity left by the surfaces is odd (inside material), at its own depth
-    /// (clamped to the depth range rather than clipped: it reaches beyond the model's sphere).
-    /// Once per stencil bit, colored by the part of that bit that's cut (DESIGN.md §8.6).
+    /// Each plane with Fill Cut, where the parity left by the surfaces is odd (inside material), at
+    /// its own depth (clamped to the depth range rather than clipped: it reaches beyond the model's
+    /// sphere), clipped by the other planes. Once per stencil bit, colored by the part of that bit
+    /// that's cut (DESIGN.md §8.6). The parity holds for every plane at once: on each pixel, it's
+    /// the one point where the eye's ray enters the part shown.
     func encodeFill(_ encoder: any MTLRenderCommandEncoder, pipelines: SectionPipelines, pixelsPerPoint: Double) {
         guard let mesh else { return }
         if fillParts == nil { fillParts = makeFillParts() }
         guard let fillParts else { return }
-        var uniforms = sectionUniforms(pixelsPerPoint: pixelsPerPoint)
         encoder.setRenderPipelineState(pipelines.fill)
         encoder.setStencilReferenceValue(0)
         encoder.setDepthClipMode(.clamp)
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<MVSectionUniforms>.stride, index: Int(MVBufferSection))
         encoder.setFragmentBuffer(mesh.parts, offset: 0, index: Int(MVBufferParts))
         encoder.setFragmentBuffer(fillParts.buffer, offset: 0, index: Int(MVBufferFillParts))
-        func draw() {
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MVSectionUniforms>.stride, index: Int(MVBufferSection))
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-        }
-        if mesh.model.volumeInfo != nil {
-            // A CFD mesh file's parts are the fluid's boundaries: its fill is the fluid, one color.
-            uniforms.options.x = 1
-            encoder.setDepthStencilState(context.sectionFill)
-            draw()
-        } else {
-            for bit in fillParts.bits {
-                let range = fillParts.ranges[bit]
-                uniforms.options.y = UInt32(range.lowerBound)
-                uniforms.options.z = UInt32(range.count)
-                encoder.setDepthStencilState(context.sectionFillBit[bit])
+        for section in sections where section.fillsCut {
+            var uniforms = sectionUniforms(section, pixelsPerPoint: pixelsPerPoint)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<MVSectionUniforms>.stride, index: Int(MVBufferSection))
+            func draw() {
+                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MVSectionUniforms>.stride, index: Int(MVBufferSection))
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+            if mesh.model.volumeInfo != nil {
+                // A CFD mesh file's parts are the fluid's boundaries: its fill is the fluid, one color.
+                uniforms.options.x = 1
+                encoder.setDepthStencilState(context.sectionFill)
                 draw()
+            } else {
+                for bit in fillParts.bits {
+                    let range = fillParts.ranges[bit]
+                    uniforms.options.y = UInt32(range.lowerBound)
+                    uniforms.options.z = UInt32(range.count)
+                    encoder.setDepthStencilState(context.sectionFillBit[bit])
+                    draw()
+                }
             }
         }
         encoder.setDepthClipMode(.clip)
@@ -66,7 +70,7 @@ extension MeshRenderer {
         fillGroups = bits
         updateFillSpans()
         fillParts = nil // made again by the next fill
-        if section != nil { requestFrame() }
+        if !sections.isEmpty { requestFrame() }
     }
 
     /// Meshes: the visible triangles by stencil bit, neighbours merged (8 lists at most).
@@ -75,14 +79,13 @@ extension MeshRenderer {
             fillSpans = []
             return
         }
-        var spans = [[Range<Int>]](repeating: [], count: 8)
+        var spans = [[TriangleRun]](repeating: [], count: 8)
         for run in mesh.model.triangleRuns where !hiddenParts.contains(run.part) {
             let bit = run.part < fillGroups.count ? Int(fillGroups[run.part]) : 0
-            let range = run.first..<(run.first + run.count)
-            if let last = spans[bit].last, last.upperBound == range.lowerBound {
-                spans[bit][spans[bit].count - 1] = last.lowerBound..<range.upperBound
+            if let last = spans[bit].last, last.first + last.count == run.first, sameTransform(last.part, run.part) {
+                spans[bit][spans[bit].count - 1].count += run.count
             } else {
-                spans[bit].append(range)
+                spans[bit].append(run)
             }
         }
         fillSpans = spans
@@ -95,10 +98,11 @@ extension MeshRenderer {
         var byBit = [[MVFillPart]](repeating: [], count: 8)
         for part in mesh.model.parts where !hiddenParts.contains(part.id) && !part.bounds.isEmpty {
             let bit = part.id < fillGroups.count ? Int(fillGroups[part.id]) : 0
-            let size = part.bounds.size
+            let box = edits.box(part.bounds, part: part.id) // where the Edit tool put it
+            let size = box.size
             let margin = size * 1e-4 + 1e-6 // Float rounding of the box and the plane point
-            byBit[bit].append(MVFillPart(low: SIMD4(SIMD3<Float>(part.bounds.min - margin), Float(size.x * size.y * size.z)),
-                                         high: SIMD4(SIMD3<Float>(part.bounds.max + margin), 0), part: UInt32(part.id),
+            byBit[bit].append(MVFillPart(low: SIMD4(SIMD3<Float>(box.min - margin), Float(size.x * size.y * size.z)),
+                                         high: SIMD4(SIMD3<Float>(box.max + margin), 0), part: UInt32(part.id),
                                          reserved: (0, 0, 0)))
         }
         let bits = byBit.indices.filter { !byBit[$0].isEmpty }

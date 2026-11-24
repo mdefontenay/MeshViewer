@@ -52,12 +52,15 @@ public struct VolumeMeshInfo: Sendable, Equatable {
     public let cellCount: Int
     /// Boundary faces as the file stores them (a quad is one face, drawn as two triangles).
     public let boundaryFaceCount: Int
+    /// Time steps in the file (Tecplot zones repeated over time); the first one is shown.
+    public let timeStepCount: Int
 
-    public init(formatName: String, nodeCount: Int, cellCount: Int, boundaryFaceCount: Int) {
+    public init(formatName: String, nodeCount: Int, cellCount: Int, boundaryFaceCount: Int, timeStepCount: Int = 1) {
         self.formatName = formatName
         self.nodeCount = nodeCount
         self.cellCount = cellCount
         self.boundaryFaceCount = boundaryFaceCount
+        self.timeStepCount = timeStepCount
     }
 }
 
@@ -154,6 +157,8 @@ public final class MeshModel: Sendable {
     public let details: FileDetails?
     /// A CAD drawing (DXF): drawn white on black, without a parts list.
     public let isDrawing: Bool
+    /// Result files (Tecplot): where each solution variable sits in the file, not read yet. Nil otherwise.
+    public let fields: SolutionFields?
 
     public init(origin: SIMD3<Double>, bounds: BoundingBox, positions: SharedArray<Float>,
                 vertexNodes: SharedArray<UInt32>, normals: SharedArray<Float>,
@@ -161,7 +166,7 @@ public final class MeshModel: Sendable {
                 triangleRuns: [TriangleRun], parts: [MeshPart], assemblies: [PartAssembly] = [],
                 cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil, volumeCells: VolumeCellLoader? = nil,
                 lines: ModelLines? = nil, details: FileDetails? = nil, isDrawing: Bool = false,
-                pieceStarts: [Int] = []) {
+                pieceStarts: [Int] = [], fields: SolutionFields? = nil) {
         self.origin = origin
         self.bounds = bounds
         self.positions = positions
@@ -179,16 +184,37 @@ public final class MeshModel: Sendable {
         self.lines = lines
         self.details = details
         self.isDrawing = isDrawing
+        self.fields = fields
     }
 
     /// The same model whose volume cells `read` gives, on first use, relative to `origin`.
     public func withVolumeCells(_ read: @escaping @Sendable (_ origin: SIMD3<Double>) throws -> VolumeCells) -> MeshModel {
+        copy(volumeCells: VolumeCellLoader(origin: origin, read: read))
+    }
+
+    /// The same model with the file's solution variables located (`fields`).
+    public func withFields(_ fields: SolutionFields?) -> MeshModel {
+        copy(fields: .some(fields))
+    }
+
+    /// The same model with what the file says beyond its geometry (its unit).
+    public func withDetails(_ details: FileDetails?) -> MeshModel {
+        copy(details: .some(details))
+    }
+
+    private func copy(volumeCells: VolumeCellLoader?? = nil, details: FileDetails?? = nil,
+                      fields: SolutionFields?? = nil) -> MeshModel {
         MeshModel(origin: origin, bounds: bounds, positions: positions, vertexNodes: vertexNodes, normals: normals,
                   indices: indices, triangleParts: triangleParts, triangleRuns: triangleRuns, parts: parts,
-                  assemblies: assemblies, cad: cad, volumeInfo: volumeInfo,
-                  volumeCells: VolumeCellLoader(origin: origin, read: read),
-                  lines: lines, details: details, isDrawing: isDrawing, pieceStarts: pieceStarts)
+                  assemblies: assemblies, cad: cad, volumeInfo: volumeInfo, volumeCells: volumeCells ?? self.volumeCells,
+                  lines: lines, details: details ?? self.details, isDrawing: isDrawing, pieceStarts: pieceStarts,
+                  fields: fields ?? self.fields)
     }
+
+    /// The unit the coordinates are in; nil when the file doesn't say (DESIGN.md §8.8).
+    public var lengthUnit: LengthUnit? { details?.unit }
+    /// The unit to show lengths in at first: the one the file was made in.
+    public var madeInUnit: LengthUnit? { details?.madeIn ?? details?.unit }
 
     public var nodeCount: Int { positions.count / 3 }
     public var renderVertexCount: Int { vertexNodes.count }

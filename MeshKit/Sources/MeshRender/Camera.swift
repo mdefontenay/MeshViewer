@@ -211,14 +211,40 @@ public struct Camera: Sendable, Equatable {
 
     /// Zooms by `factor` (> 1 is closer) toward the point under `ndc`, which stays where it is on
     /// screen: the whole camera is scaled about that point. In perspective that's a dolly along the
-    /// pointer's ray (Lessons §5). The zoom stays between 1e-5 and 1000 model diagonals.
+    /// pointer's ray (Lessons §5). The zoom stays between `closest` and 1000 model diagonals, and a
+    /// limit only stops a zoom, never turns it around: a camera already past one (refocused on
+    /// something close, `refocus`) doesn't jump back out when zooming in.
+    /// The closest zoom (half height) in model diagonals: CFD domains reach a million times their
+    /// wall cells (ONERA M6: 24 vs 3e-5), so 1e-5 stopped short of them; 1e-6 still leaves ~30 Float
+    /// steps across the view's half height (positions are Float relative to the model's center).
+    public static let closest = 1e-6
+
     public mutating func zoom(by factor: Double, at ndc: SIMD2<Double>, aspect: Double, scene: BoundingBox) {
         let diagonal = max(2 * scene.radius, 1e-9)
-        let newHalfHeight = min(max(halfHeight / factor, 1e-5 * diagonal), 1000 * diagonal)
+        let wanted = halfHeight / factor
+        let newHalfHeight = factor >= 1 ? max(wanted, min(halfHeight, Self.closest * diagonal))
+                                        : min(wanted, max(halfHeight, 1000 * diagonal))
         let applied = halfHeight / newHalfHeight
         let anchor = pointOnFocalPlane(ndc: ndc, aspect: aspect)
         target = anchor + (target - anchor) / applied
         halfHeight = newHalfHeight
+    }
+
+    /// Moves the target along the line of sight to the depth of `point` without changing the
+    /// image: in perspective the eye stays and `halfHeight` follows the new distance; in parallel
+    /// only the depth changes. Zooming then closes in on that depth (the zoom pivot, Lessons §5),
+    /// and orbiting turns around it. A point behind the eye (perspective) is ignored.
+    public mutating func refocus(at point: SIMD3<Double>, scene: BoundingBox) {
+        switch projection {
+        case .perspective:
+            let eye = eye(scene: scene)
+            let depth = simd_dot(eye - point, direction)
+            guard depth > 1e-9 * max(2 * scene.radius, 1e-9) else { return }
+            target = eye - direction * depth
+            halfHeight = depth * tan(fieldOfView / 2)
+        case .parallel:
+            target -= direction * simd_dot(target - point, direction)
+        }
     }
 
     /// Changes the projection; the size at the target stays the same (see `halfHeight`).
@@ -242,14 +268,21 @@ public struct Camera: Sendable, Equatable {
 
     /// Reverse-Z projection (depth 1 at `near`, 0 at `far`), with near and far from the scene's
     /// bounding sphere every frame (Lessons §5).
-    public func projectionMatrix(aspect: Double, scene: BoundingBox) -> simd_float4x4 {
+    /// The near and far planes' distances from the eye: around the scene's sphere.
+    public func depthRange(scene: BoundingBox) -> (near: Double, far: Double) {
         let radius = max(scene.radius, 1e-9) * 1.01
         let toCenter = simd_dot(scene.center - eye(scene: scene), -direction)
         let far = max(toCenter + radius, radius * 1e-3)
         switch projection {
+        case .perspective: return (max(toCenter - radius, far * 1e-6), far) // inside the sphere: close, never zero
+        case .parallel: return (toCenter - radius, far) // positive: the eye is behind the sphere
+        }
+    }
+
+    public func projectionMatrix(aspect: Double, scene: BoundingBox) -> simd_float4x4 {
+        let (near, far) = depthRange(scene: scene)
+        switch projection {
         case .perspective:
-            // Inside the sphere the near plane gets close but never reaches zero.
-            let near = max(toCenter - radius, far * 1e-6)
             let f = 1 / tan(fieldOfView / 2)
             let a = near / (far - near)
             return simd_float4x4(columns: (
@@ -259,7 +292,6 @@ public struct Camera: Sendable, Equatable {
                 SIMD4(0, 0, Float(far * a), 0)
             ))
         case .parallel:
-            let near = toCenter - radius // positive: the eye is behind the sphere
             let depth = far - near
             return simd_float4x4(columns: (
                 SIMD4(Float(1 / (halfHeight * aspect)), 0, 0, 0),

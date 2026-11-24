@@ -63,6 +63,22 @@ public final class MappedFile: @unchecked Sendable {
 
     public var count: Int { bytes.count }
 
+    /// Reads a byte range into the file cache with large sequential reads (4 MB `pread`s, in
+    /// parallel), so the mapping finds its pages there: reading a cold file through the mapping
+    /// faults 16 KB at a time, several times slower (Lessons §2, Tecplot).
+    public func readIntoCache(_ range: Range<Int>) {
+        let range = max(0, range.lowerBound)..<min(mappedLength, range.upperBound)
+        guard !range.isEmpty else { return }
+        let step = 4 << 20, fd = descriptor
+        let pieces = (range.count + step - 1) / step
+        Parallel.forEach(pieces) { i in
+            let start = range.lowerBound + i * step, length = min(step, range.upperBound - start)
+            let buffer = UnsafeMutableRawPointer.allocate(byteCount: length, alignment: 16_384)
+            defer { buffer.deallocate() }
+            _ = pread(fd, buffer, length, off_t(start))
+        }
+    }
+
     /// Asks the kernel to read the first `length` bytes ahead (the part of the file that will be read).
     public func prefetch(first length: Int) {
         guard let base = bytes.baseAddress, mappedLength > 0 else { return }

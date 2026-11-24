@@ -15,7 +15,7 @@ struct DXFFileMeasurements {
         let model = try #require(try measure(try TestMeshes.dxfGrid(facesPerSide: 1000)))
         #expect(model.triangleCount == 1000 * 1000 * 2 + 1000 * 3)
         #expect(model.lineCount == 2000)
-        #expect(model.details?.units == "meters")
+        #expect(model.details?.unit == .meter)
     }
 
     @discardableResult
@@ -40,7 +40,7 @@ struct DXFFileMeasurements {
         let skipped = m.details?.skipped.map { "\($0.type) \($0.count)" }.joined(separator: ", ") ?? ""
         print("""
             \(url.lastPathComponent) (\(size / 1_000_000) MB): \(m.parts.count) layers \(m.parts.prefix(12).map(\.name)); \
-            \(m.triangleCount) triangles, \(m.lineCount) lines; units \(m.details?.units ?? "none"); skipped [\(skipped)]; \
+            \(m.triangleCount) triangles, \(m.lineCount) lines; unit \(m.details?.unit?.symbol ?? "none"); skipped [\(skipped)]; \
             read \(times.map { "\($0) ms" }.joined(separator: ", ")); \
             memory before \(mb(before.now)) MB, peak \(mb(peak)) MB, after \(mb(after)) MB
             """)

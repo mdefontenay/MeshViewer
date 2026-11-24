@@ -69,7 +69,8 @@ extension MeshRenderer {
         let picker = ElementPicker(
             model: mesh.model, aids: aids,
             matrix: geometry.clipTransform * camera.viewProjection(aspect: geometry.aspect, scene: sceneBounds),
-            width: Double(target.width), height: Double(target.height), pixelsPerPoint: pixelsPerPoint)
+            width: Double(target.width), height: Double(target.height), pixelsPerPoint: pixelsPerPoint,
+            partTransforms: shownTransforms)
         let radius = Int((max(mode.tolerance, 2) * pixelsPerPoint).rounded(.up))
         partIDs.pick(x: x, y: y, radius: radius) { region in
             let element = region.flatMap { picker.pick(mode, in: $0) }
@@ -78,12 +79,21 @@ extension MeshRenderer {
         }
     }
 
-    /// The pick image's pixel under a point of the view (points, y up).
-    private func pixel(ofViewPoint point: CGPoint) -> (Int, Int)? {
-        guard let view, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-        let scaleX = Double(view.drawableSize.width) / Double(view.bounds.width)
-        let scaleY = Double(view.drawableSize.height) / Double(view.bounds.height)
-        return (Int(Double(point.x) * scaleX), Int((Double(view.bounds.height) - Double(point.y)) * scaleY))
+    /// The pick image's pixel under a point of the view (points, y up). Without a view (off-screen
+    /// frames, tests), the last frame's size.
+    func pixel(ofViewPoint point: CGPoint) -> (Int, Int)? {
+        let bounds: CGSize, drawable: CGSize
+        if let view {
+            (bounds, drawable) = (view.bounds.size, view.drawableSize)
+        } else if let geometry = lastFrameGeometry, let target = partIDs.resolved {
+            (bounds, drawable) = (geometry.size, CGSize(width: target.width, height: target.height))
+        } else {
+            return nil
+        }
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let scaleX = Double(drawable.width) / Double(bounds.width)
+        let scaleY = Double(drawable.height) / Double(bounds.height)
+        return (Int(Double(point.x) * scaleX), Int((Double(bounds.height) - Double(point.y)) * scaleY))
     }
 
     // MARK: - Highlights
@@ -184,6 +194,16 @@ extension MeshRenderer {
     func encodeHighlights(_ encoder: any MTLRenderCommandEncoder, pipelines: HighlightPipelines,
                           frame: MVFrameUniforms, pixelsPerPoint: Double) {
         guard let mesh, hoveredHighlight != nil || selectedHighlight != nil else { return }
+        prepareHighlights(encoder, mesh: mesh, frame: frame)
+        for (draws, hovered) in [(hoveredHighlight, true), (selectedHighlight, false)] {
+            guard let draws else { continue }
+            encodeHighlight(draws, hovered: hovered, encoder: encoder, pipelines: pipelines, mesh: mesh,
+                            pixelsPerPoint: pixelsPerPoint)
+        }
+    }
+
+    /// The buffers and depth state every highlight draw reads.
+    func prepareHighlights(_ encoder: any MTLRenderCommandEncoder, mesh: GPUMesh, frame: MVFrameUniforms) {
         var frame = frame
         encoder.setDepthStencilState(context.depthTestNoWrite)
         encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
@@ -191,52 +211,53 @@ extension MeshRenderer {
         encoder.setVertexBuffer(mesh.positions, offset: 0, index: Int(MVBufferPositions))
         encoder.setVertexBuffer(mesh.vertexNodes, offset: 0, index: Int(MVBufferVertexNodes))
         encoder.setVertexBuffer(mesh.indices, offset: 0, index: Int(MVBufferIndices))
-        encoder.setVertexBuffer(mesh.partTransforms ?? mesh.parts, offset: 0, index: Int(MVBufferPartTransforms))
-        let placed: UInt32 = mesh.model.cad != nil ? 1 : 0
-        let accent = SIMD4(outlineColor, 1)
+        encoder.setVertexBuffer(partTransformBuffer ?? mesh.parts, offset: 0, index: Int(MVBufferPartTransforms))
+    }
+
+    /// One set of highlighted elements: hovered ones lighter (also the Measure tool's faces).
+    func encodeHighlight(_ draws: HighlightDraws, hovered: Bool, encoder: any MTLRenderCommandEncoder,
+                         pipelines: HighlightPipelines, mesh: GPUMesh, pixelsPerPoint: Double) {
+        let placed: UInt32 = mesh.model.cad != nil || movesParts ? 1 : 0
         let points = Float(pixelsPerPoint)
-        for (draws, hovered) in [(hoveredHighlight, true), (selectedHighlight, false)] {
-            guard let draws else { continue }
-            func set(_ uniforms: MVHighlightUniforms) {
-                var uniforms = uniforms
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<MVHighlightUniforms>.stride, index: Int(MVBufferHighlight))
-                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MVHighlightUniforms>.stride, index: Int(MVBufferHighlight))
-            }
-            var color = accent
-            if !draws.triangles.isEmpty {
-                color.w = hovered ? 0.25 : 0.45
-                encoder.setRenderPipelineState(pipelines.triangles)
-                for draw in draws.triangles {
-                    encoder.setVertexBuffer(draw.buffer, offset: 0, index: Int(MVBufferHighlightList))
-                    set(MVHighlightUniforms(color: color, first: UInt32(draw.first), part: UInt32(draw.part), placed: placed, size: 0))
-                    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: draw.count * 3)
-                }
-            }
-            if let (buffer, count) = draws.polygons {
-                color.w = hovered ? 0.35 : 0.55
-                encoder.setRenderPipelineState(pipelines.points)
-                encoder.setVertexBuffer(buffer, offset: 0, index: Int(MVBufferHighlightList))
-                set(MVHighlightUniforms(color: color, first: 0, part: 0, placed: 0, size: 0))
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: count * 3)
-            }
-            color.w = hovered ? 0.6 : 1
-            // Chains and nodes come toward the camera a little, so they win against the scene's
-            // own edges at the same place (feature edges, mesh edges, other lines) and sit on top;
-            // a face in front still hides them.
-            encoder.setDepthBias(64, slopeScale: 4, clamp: 0)
-            if let (buffer, count) = draws.segments {
-                encoder.setRenderPipelineState(pipelines.edges)
-                encoder.setVertexBuffer(buffer, offset: 0, index: Int(MVBufferHighlightList))
-                set(MVHighlightUniforms(color: color, first: 0, part: 0, placed: placed, size: (hovered ? 1.25 : 1.5) * points))
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
-            }
-            if let (buffer, count) = draws.nodes {
-                encoder.setRenderPipelineState(pipelines.nodes)
-                encoder.setVertexBuffer(buffer, offset: 0, index: Int(MVBufferHighlightList))
-                set(MVHighlightUniforms(color: color, first: 0, part: 0, placed: placed, size: (hovered ? 4 : 4.5) * points))
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
-            }
-            encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
+        func set(_ uniforms: MVHighlightUniforms) {
+            var uniforms = uniforms
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<MVHighlightUniforms>.stride, index: Int(MVBufferHighlight))
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MVHighlightUniforms>.stride, index: Int(MVBufferHighlight))
         }
+        var color = SIMD4(outlineColor, 1)
+        if !draws.triangles.isEmpty {
+            color.w = hovered ? 0.25 : 0.45
+            encoder.setRenderPipelineState(pipelines.triangles)
+            for draw in draws.triangles {
+                encoder.setVertexBuffer(draw.buffer, offset: 0, index: Int(MVBufferHighlightList))
+                set(MVHighlightUniforms(color: color, first: UInt32(draw.first), part: UInt32(draw.part), placed: placed, size: 0))
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: draw.count * 3)
+            }
+        }
+        if let (buffer, count) = draws.polygons {
+            color.w = hovered ? 0.35 : 0.55
+            encoder.setRenderPipelineState(pipelines.points)
+            encoder.setVertexBuffer(buffer, offset: 0, index: Int(MVBufferHighlightList))
+            set(MVHighlightUniforms(color: color, first: 0, part: 0, placed: 0, size: 0))
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: count * 3)
+        }
+        color.w = hovered ? 0.6 : 1
+        // Chains and nodes come toward the camera a little, so they win against the scene's
+        // own edges at the same place (feature edges, mesh edges, other lines) and sit on top;
+        // a face in front still hides them.
+        encoder.setDepthBias(64, slopeScale: 4, clamp: 0)
+        if let (buffer, count) = draws.segments {
+            encoder.setRenderPipelineState(pipelines.edges)
+            encoder.setVertexBuffer(buffer, offset: 0, index: Int(MVBufferHighlightList))
+            set(MVHighlightUniforms(color: color, first: 0, part: 0, placed: placed, size: (hovered ? 1.25 : 1.5) * points))
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        }
+        if let (buffer, count) = draws.nodes {
+            encoder.setRenderPipelineState(pipelines.nodes)
+            encoder.setVertexBuffer(buffer, offset: 0, index: Int(MVBufferHighlightList))
+            set(MVHighlightUniforms(color: color, first: 0, part: 0, placed: placed, size: (hovered ? 4 : 4.5) * points))
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        }
+        encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
     }
 }

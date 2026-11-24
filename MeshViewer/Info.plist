@@ -24,6 +24,15 @@
 			</dict>
 		</dict>
 		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.tecplot</string>
+			<key>UTTypeDescription</key><string>Tecplot File</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>dat</string><string>tec</string><string>plt</string><string>szplt</string></array>
+			</dict>
+		</dict>
+		<dict>
 			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.dxf</string>
 			<key>UTTypeDescription</key><string>DXF Drawing</string>
 			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
@@ -100,6 +109,12 @@
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>Default</string>
 			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.ugrid</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Tecplot File</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.tecplot</string></array>
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key><string>DXF Drawing</string>

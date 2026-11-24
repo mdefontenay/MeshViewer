@@ -16,6 +16,9 @@ public final class RenderContext: Sendable {
     private let singleSampled = Mutex<SamplePipelines?>(nil)
     /// The Section tool's pipelines, by sample count: built the first time it's used.
     private let sectionPipelines = Mutex<[Int: SectionPipelines]>([:])
+    /// Cell Quality's kernels, and its pipelines by sample count: built the first time they're used.
+    private let qualityKernelCache = Mutex<QualityKernels?>(nil)
+    private let qualityPipelineCache = Mutex<[Int: QualityPipelines]>([:])
     /// Draws the selection outline over the finished image.
     let outlinePipeline: any MTLRenderPipelineState
     let depthTest: any MTLDepthStencilState
@@ -27,6 +30,9 @@ public final class RenderContext: Sendable {
     /// The surface pass with the Section fill: depth tested as usual, and every layer, in front or
     /// hidden, flips its part's stencil bit (`FillGroups`), by bit 0–7.
     let depthTestParity: [any MTLDepthStencilState]
+    /// The parity alone (several sections, one seen from its kept side): every layer flips its
+    /// bit and none is drawn (the depth test never passes), by bit 0–7.
+    let parityOnly: [any MTLDepthStencilState]
     /// Section fill: the plane drawn where any parity bit is odd (inside material), depth tested and written.
     let sectionFill: any MTLDepthStencilState
     /// The same where one bit is odd (the parts of that bit, then colored by the part cut), by bit 0–7.
@@ -97,10 +103,10 @@ public final class RenderContext: Sendable {
         background.isDepthWriteEnabled = false
         guard let backgroundOnly = device.makeDepthStencilState(descriptor: background) else { throw SetupError.noDepthState }
         self.backgroundOnly = backgroundOnly
-        let parityStates = try (0..<8).map { bit -> any MTLDepthStencilState in
+        func parityState(_ bit: Int, drawn: Bool) throws -> any MTLDepthStencilState {
             let parity = MTLDepthStencilDescriptor()
-            parity.depthCompareFunction = .greater
-            parity.isDepthWriteEnabled = true
+            parity.depthCompareFunction = drawn ? .greater : .never
+            parity.isDepthWriteEnabled = drawn
             let flip = MTLStencilDescriptor()
             flip.stencilCompareFunction = .always
             flip.depthStencilPassOperation = .invert
@@ -111,6 +117,8 @@ public final class RenderContext: Sendable {
             guard let state = device.makeDepthStencilState(descriptor: parity) else { throw SetupError.noDepthState }
             return state
         }
+        let parityStates = try (0..<8).map { try parityState($0, drawn: true) }
+        parityOnly = try (0..<8).map { try parityState($0, drawn: false) }
         let fill = MTLDepthStencilDescriptor()
         fill.depthCompareFunction = .greaterEqual
         fill.isDepthWriteEnabled = true
@@ -152,6 +160,32 @@ public final class RenderContext: Sendable {
         _ = try section(sampleCount: Self.sampleCount)
     }
 
+    /// Cell Quality's kernels (DESIGN.md §8.10), built off the main thread the first time.
+    @concurrent func qualityKernels() async throws -> QualityKernels {
+        try qualityKernelCache.withLock { cache in
+            if let cache { return cache }
+            let made = try QualityKernels(device: device, library: library)
+            cache = made
+            return made
+        }
+    }
+
+    /// Cell Quality's pipelines for a pass with this many samples.
+    func quality(sampleCount: Int) throws -> QualityPipelines {
+        try qualityPipelineCache.withLock { cache in
+            if let cached = cache[sampleCount] { return cached }
+            let made = try QualityPipelines(device: device, library: library, sampleCount: sampleCount)
+            cache[sampleCount] = made
+            return made
+        }
+    }
+
+    /// Builds Cell Quality's kernels and pipelines ahead (in the background, the first time it's used).
+    @concurrent public func prepareQuality() async throws {
+        _ = try await qualityKernels()
+        _ = try quality(sampleCount: Self.sampleCount)
+    }
+
     /// The pipelines for a pass with this many samples (4 or 1).
     func pipelines(sampleCount: Int) -> SamplePipelines {
         guard sampleCount != Self.sampleCount else { return multisampled }
@@ -179,11 +213,17 @@ struct SamplePipelines: Sendable {
     let partIDResolve: any MTLRenderPipelineState
     /// Hovered and selected elements (Highlight.metal).
     let highlight: HighlightPipelines
+    /// Axis, grid, box, origin and axis indicator (SceneHelpers.metal).
+    let helpers: HelperPipelines
+    /// The Measure tool's points, lines and label (Measure.metal).
+    let measure: MeasurePipelines
 
     init(device: any MTLDevice, library: any MTLLibrary, sampleCount: Int) throws {
         mesh = try ScenePipelines(device: device, library: library, placed: false, sampleCount: sampleCount)
         placed = try ScenePipelines(device: device, library: library, placed: true, sampleCount: sampleCount)
         highlight = try HighlightPipelines(device: device, library: library, sampleCount: sampleCount)
+        helpers = try HelperPipelines(device: device, library: library, sampleCount: sampleCount)
+        measure = try MeasurePipelines(device: device, library: library, sampleCount: sampleCount)
 
         let background = MTLRenderPipelineDescriptor()
         background.label = "Background"
@@ -219,6 +259,8 @@ struct ScenePipelines: Sendable {
     let surfaceWire: any MTLRenderPipelineState
     /// Feature edges as screen-space quads.
     let featureEdge: any MTLRenderPipelineState
+    /// The Edit tool's original edges: the same quads, one faint color, blended, never picked.
+    let referenceEdge: any MTLRenderPipelineState
 
     init(device: any MTLDevice, library: any MTLLibrary, placed: Bool, sampleCount: Int) throws {
         let constants = MTLFunctionConstantValues()
@@ -248,6 +290,14 @@ struct ScenePipelines: Sendable {
         descriptor.vertexFunction = try function("feature_edge_vertex")
         descriptor.fragmentFunction = try function("feature_edge_fragment")
         featureEdge = try device.makeRenderPipelineState(descriptor: descriptor)
+
+        descriptor.label = "Original edges" + suffix
+        descriptor.fragmentFunction = try function("reference_edge_fragment")
+        descriptor.colorAttachments[0].isBlendingEnabled = true
+        descriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        descriptor.colorAttachments[1].writeMask = []
+        referenceEdge = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 }
 

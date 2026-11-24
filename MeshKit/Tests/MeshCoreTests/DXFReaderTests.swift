@@ -110,7 +110,7 @@ struct DXFReaderTests {
 
     @Test(arguments: ["\n", "\r\n"])
     func tinyDrawing(lineEnd: String) throws {
-        let url = try Fixtures.write("tiny\(lineEnd.count).dxf", Self.tiny.text(lineEnd: lineEnd))
+        let url = try Fixtures.write("tiny\(lineEnd.utf8.count).dxf", Self.tiny.text(lineEnd: lineEnd))
         let model = try MeshFileReader.read(url)
         #expect(model.parts.map(\.name) == ["Faces", "Poly", "Lines", "Frozen", "Pegs"])
         #expect(model.parts.map(\.triangleCount) == [3 + 1, 4 + 1, 0, 0, 0])
@@ -122,7 +122,7 @@ struct DXFReaderTests {
         #expect(model.parts[3].fileColor == nil) // 7, white or black: the palette's
         #expect(model.triangleCount == 9)
         #expect(model.lineCount == 7)
-        #expect(model.details == FileDetails(units: "millimeters", skipped: [.init(type: "SPLINE", count: 2), .init(type: "TEXT", count: 1)]))
+        #expect(model.details == FileDetails(unit: .millimeter, skipped: [.init(type: "SPLINE", count: 2), .init(type: "TEXT", count: 1)]))
 
         // The Peg placed at (10, 0, 0), turned and scaled: its corners at (10,0,0), (10,2,0), (8,0,0).
         let faces = fileBounds(model, 0)
@@ -169,7 +169,7 @@ struct DXFReaderTests {
         #expect(model.parts.map(\.name) == ["Mesh", "Solid", "Grid", "Wire", "Arc"])
         #expect(model.parts.map(\.triangleCount) == [2, 2, 4, 0, 0])
         #expect(model.parts.map(\.lineCount) == [0, 0, 0, 3, 18])
-        #expect(model.details == FileDetails(units: nil, skipped: [.init(type: "INSERT", count: 1)]))
+        #expect(model.details == FileDetails(unit: nil, skipped: [.init(type: "INSERT", count: 1)]))
         let arc = fileBounds(model, 4)
         expectClose(arc.min, SIMD3(0, -1, 3))
         expectClose(arc.max, SIMD3(2, 0, 3))

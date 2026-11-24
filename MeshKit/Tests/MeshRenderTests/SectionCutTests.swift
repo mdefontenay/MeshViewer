@@ -109,7 +109,7 @@ struct SectionCutTests {
         let cells = try #require(model.volumeCells).cells()
         renderer.setSectionCutter(try Self.cutter(cells))
         let plane = Self.planeFacingTheCamera(renderer, through: model.bounds.center)
-        renderer.setSection(SectionState(plane: plane, showsPlane: false))
+        renderer.setSections([SectionState(plane: plane, showsPlane: false)])
         try offscreen.render(renderer)
         let (x, y) = offscreen.pixel(of: model.bounds.center, renderer: renderer)
         let aids = PickAids()
@@ -120,7 +120,7 @@ struct SectionCutTests {
             Issue.record("no cut cell: \(String(describing: element))")
             return
         }
-        #expect(!SectionCut.polygon(of: cell, in: cells, plane: try #require(renderer.cutPlane)).isEmpty) // nudged off the nodes
+        #expect(!SectionCut.polygon(of: cell, in: cells, plane: try #require(renderer.cutPlane(renderer.sections[0]))).isEmpty) // nudged off the nodes
         #expect(await offscreen.pick(renderer, x: x, y: y) == nil) // no part on the cut
         // Its highlight follows the cut.
         renderer.setHighlights(selected: [.volumeCell(cell)], hovered: nil, aids: aids)
@@ -142,10 +142,10 @@ struct SectionCutTests {
         camera.halfHeight *= 3 // the whole square on screen
         renderer.setCamera(camera)
         let plane = SectionPlane(normal: normal, offset: simd_dot(simd_normalize(normal), model.bounds.center))
-        renderer.setSection(SectionState(plane: plane, showsPlane: false))
+        renderer.setSections([SectionState(plane: plane, showsPlane: false)])
         try offscreen.render(renderer)
         let without = offscreen.pixels()
-        renderer.setSection(SectionState(plane: plane))
+        renderer.setSections([SectionState(plane: plane)])
         try offscreen.render(renderer)
         let with = offscreen.pixels()
         let square = plane.square(in: model.bounds)

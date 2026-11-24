@@ -57,6 +57,19 @@ public struct SectionPlane: Equatable, Sendable {
         return (u, simd_cross(normal, u))
     }
 
+    /// The part of a convex polygon on the kept side (where `distance` ≤ 0), in order.
+    public func clip(_ polygon: [SIMD3<Double>]) -> [SIMD3<Double>] {
+        guard !polygon.isEmpty else { return [] }
+        var kept: [SIMD3<Double>] = []
+        for (i, a) in polygon.enumerated() {
+            let b = polygon[(i + 1) % polygon.count]
+            let da = distance(a), db = distance(b)
+            if da <= 0 { kept.append(a) }
+            if (da < 0 && db > 0) || (da > 0 && db < 0) { kept.append(a + (b - a) * (da / (da - db))) }
+        }
+        return kept
+    }
+
     /// The point of the plane nearest `point`.
     public func project(_ point: SIMD3<Double>) -> SIMD3<Double> { point - normal * distance(point) }
 
