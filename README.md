@@ -2,7 +2,7 @@
 
 A fast, native macOS viewer built in **SwiftUI and Metal** for **CAD assemblies**, **CFD/FEA meshes**, and **simulation results**. Double-click a STEP, CGNS, UGRID, Fluent/Gmsh `.msh`, OpenFOAM, VTK, Nastran, STL, or DXF file to inspect, slice, measure, and animate it—or preview it directly in Finder with Quick Look.
 
-![STEP assembly cut with a section plane]()
+![STEP assembly cut with a section plane](docs/screenshots/step.png)
 
 ## Small AI Disclaimer
 
@@ -19,12 +19,12 @@ I am a mechanical and aerospace engineer, not a software engineer. Like the earl
 - **Finder Quick Look & exports**: Native Finder thumbnails and interactive 3D/2D Quick Look previews. Export edited models and meshes to STEP, STL, OBJ, PLY, VTU, CGNS, UGRID, Fluent `.msh`, and Gmsh `.msh`, or capture off-screen images (up to 4×, transparent background) and ProRes/H.264/HEVC videos.
 
 <p align="center">
-  <img src="" width="49%" alt="Volume mesh cut by a section plane with cell quality">
-  <img src="" width="49%" alt="Transonic CFD contour with draggable color bar and time probe plot">
+  <img src="docs/screenshots/mesh_quality.png" width="49%" alt="Volume mesh cut by a section plane with cell quality">
+  <img src="docs/screenshots/flutter.png" width="49%" alt="Transonic CFD contour with draggable color bar and time probe plot">
 </p>
 <p align="center">
-  <img src="" width="49%" alt="3D streamlines and surface flow arrows over a wing">
-  <img src="" width="49%" alt="Nastran .op2 mode shape deformation and Finder Quick Look preview">
+  <img src="docs/screenshots/streamline.png" width="49%" alt="3D streamlines and surface flow arrows over a wing">
+  <img src="docs/screenshots/nastran.png" width="49%" alt="Nastran .op2 mode shape deformation and Finder Quick Look preview">
 </p>
 
 ## Formats
@@ -44,7 +44,7 @@ Native SolidWorks, CATIA, NX, Creo, Inventor, Parasolid (`.x_t`), ACIS (`.sat`),
 
 ## Download
 
-Get the latest **`Mesh Viewer <version>.dmg`** from the [Releases page](../../releases/latest), open it, and drag **Mesh Viewer** into **Applications** (~25 MB, self-contained).
+Get the latest **`Mesh Viewer <version>.app`** from the [Releases page](../../releases/latest), open it, and drag **Mesh Viewer.app** into **Applications** (~25 MB, self-contained).
 
 > **First launch:** The app is not notarized with a paid Apple Developer ID, so Gatekeeper blocks it on first launch. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
