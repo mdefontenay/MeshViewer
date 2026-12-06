@@ -2,7 +2,7 @@
 
 A fast, native macOS viewer built in **SwiftUI and Metal** for **CAD assemblies**, **CFD/FEA meshes**, and **simulation results**. Double-click a STEP, CGNS, UGRID, Fluent/Gmsh `.msh`, OpenFOAM, VTK, Nastran, STL, or DXF file to inspect, slice, measure, and animate it—or preview it directly in Finder with Quick Look.
 
-![STEP assembly cut with a section plane](docs/screenshots/step.png)
+![STEP assembly cut with a section plane]()
 
 ## Small AI Disclaimer
 
@@ -19,12 +19,12 @@ I am a mechanical and aerospace engineer, not a software engineer. Like the earl
 - **Finder Quick Look & exports**: Native Finder thumbnails and interactive 3D/2D Quick Look previews. Export edited models and meshes to STEP, STL, OBJ, PLY, VTU, CGNS, UGRID, Fluent `.msh`, and Gmsh `.msh`, or capture off-screen images (up to 4×, transparent background) and ProRes/H.264/HEVC videos.
 
 <p align="center">
-  <img src="docs/screenshots/flutter.png" width="49%" alt="Volume mesh cut by a section plane with cell quality">
-  <img src="docs/screenshots/mesh_quality.png" width="49%" alt="Transonic CFD contour with draggable color bar and time probe plot">
+  <img src="" width="49%" alt="Volume mesh cut by a section plane with cell quality">
+  <img src="" width="49%" alt="Transonic CFD contour with draggable color bar and time probe plot">
 </p>
 <p align="center">
-  <img src="docs/screenshots/nastran.png" width="49%" alt="3D streamlines and surface flow arrows over a wing">
-  <img src="docs/screenshots/streamline.png" width="49%" alt="Nastran .op2 mode shape deformation and Finder Quick Look preview">
+  <img src="" width="49%" alt="3D streamlines and surface flow arrows over a wing">
+  <img src="" width="49%" alt="Nastran .op2 mode shape deformation and Finder Quick Look preview">
 </p>
 
 ## Formats
@@ -61,3 +61,27 @@ cd MeshViewer
 # Build minimal static C/C++ dependencies (OpenCASCADE and HDF5 2.2.0)
 ./Vendor/build-opencascade.sh
 ./Vendor/build-hdf5.sh
+```
+
+Open the Xcode project and build the `Mesh Viewer` scheme in **Release** mode (Debug disables optimizations in the UI module), or run the `MeshKit` test suite and headless preview generator from the terminal:
+
+```bash
+./MeshKit/test.sh
+./MeshKit/preview.sh path/to/file.step
+```
+
+## More
+
+- Architecture, memory model, and performance targets: [DESIGN.md](DESIGN.md)
+- Implementation notes and engineering traps: [LESSONS LEARNED.md](LESSONS%20LEARNED.md)
+- Full version history: [CHANGELOG.md](CHANGELOG.md)
+
+## Credits
+
+Made by **Matthieu de Fontenay**, built with Claude Opus 5.5.
+
+Built natively on macOS with **Swift**, **SwiftUI**, and **Metal**, using [OpenCASCADE](https://dev.opencascade.org) for STEP geometry and [HDF5](https://www.hdfgroup.org/solutions/hdf5/) for CGNS files.
+
+## License
+
+[MIT](LICENSE) © 2026 Matthieu de Fontenay

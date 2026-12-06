@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mesh Viewer for macOS</title>
+  <meta name="description" content="A fast, native macOS viewer built in SwiftUI and Metal for CAD assemblies, CFD/FEA meshes, and simulation results.">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:title" content="Mesh Viewer">
+  <meta property="og:description" content="A fast, native macOS viewer built in SwiftUI and Metal for CAD assemblies, CFD/FEA meshes, and simulation results.">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="nav-title" href="#top">Mesh Viewer</a>
+      <nav class="nav-links" aria-label="Sections">
+        <a href="#features">Features</a>
+        <a href="#formats">Formats</a>
+        <a href="#install">Install</a>
+        <a class="pill pill-small" href="https://github.com/mdefontenay/MeshViewer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <h1>Mesh Viewer</h1>
+        <p class="hero-sub">A fast, native macOS viewer for CAD assemblies, CFD/FEA meshes, and simulation results.</p>
+        <div class="hero-actions">
+          <a class="pill" href="https://github.com/mdefontenay/MeshViewer/releases/latest">Download for Mac</a>
+          <a class="link-arrow" href="#install">Build from source</a>
+        </div>
+        <p class="hero-note">Free and open source · Built in SwiftUI &amp; Metal · Apple Silicon</p>
+      </div>
+      <div class="container">
+        <img class="hero-device" src="assets/macbookpro.png" width="1216" height="735" fetchpriority="high"
+             alt="Mesh Viewer on a MacBook Pro, inspecting a STEP assembly">
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <h2 class="section-title">Look inside anything.</h2>
+        <p class="section-lead">Double-click a STEP, CGNS, UGRID, .msh, OpenFOAM, VTK, Nastran, STL, or DXF file. Cut it, measure it, animate time steps, and trace flows at 60 fps.</p>
+      </div>
+
+      <div class="carousel" data-carousel>
+        <ul class="track" data-track>
+          <li class="card">
+            <div class="card-visual">
+              <img src="assets/step.png" width="2940" height="1846" loading="lazy"
+                   alt="A STEP assembly with its parts tree, transparency, and a section plane">
+            </div>
+            <p class="card-text"><strong>Inspect CAD assemblies.</strong> Open STEP files via OpenCASCADE with exact B-Rep shading, colors, see-through transparency, layers, materials, part numbers, McMaster-Carr detection, and five on-demand meshing levels.</p>
+          </li>
+          <li class="card">
+            <div class="card-visual">
+              <img src="assets/mesh_quality.png" width="2940" height="1846" loading="lazy"
+                   alt="A volume mesh cut by a section plane with GPU cell quality">
+            </div>
+            <p class="card-text"><strong>Cut through volume meshes.</strong> Inspect CGNS (including polyhedra), UGRID, Gmsh, Fluent <code>.msh</code>, OpenFOAM, VTK, and Nastran meshes. Slice with up to three interactive section planes and check Cell Quality on the GPU.</p>
+          </li>
+          <li class="card">
+            <div class="card-visual">
+              <img src="assets/flutter.png" width="2940" height="1846" loading="lazy"
+                   alt="Transonic CFD contour with draggable color bar and time probe plot">
+            </div>
+            <p class="card-text"><strong>Animate contours and deformations.</strong> Play 60 fps time series across OpenFOAM, Tecplot, VTK, moving meshes, and Nastran <code>.op2</code> modal, buckling, or transient results—with draggable color bars and time probe plots.</p>
+          </li>
+          <li class="card">
+            <div class="card-visual">
+              <img src="assets/streamline.png" width="2940" height="1846" loading="lazy"
+                   alt="3D streamlines and surface flow arrows over a wing">
+            </div>
+            <p class="card-text"><strong>Trace streamlines and flow arrows.</strong> Seed 3D streamlines, pathlines, streaklines, and surface-distributed 2D or 3D arrows with animated particles and highlights over any flow field.</p>
+          </li>
+          <li class="card">
+            <div class="card-visual">
+              <img src="assets/" width="2940" height="1846" loading="lazy"
+                   alt="2D DXF drawing and Finder Quick Look preview">
+            </div>
+            <p class="card-text"><strong>2D drawings and Finder Quick Look.</strong> Open ASCII DXF drawings with exact curves, nested blocks, and automatic units—and preview CAD, mesh, and drawing files directly in Finder with Quick Look.</p>
+          </li>
+          <li class="card">
+            <div class="card-visual card-visual-readout" aria-hidden="true">
+              <div class="readout">
+                <div class="segmented"><span class="on">Distance</span><span>Angle</span><span>Area</span></div>
+                <div class="readout-main">
+                  <span class="readout-label">Distance</span>
+                  <span class="readout-value">89.189 <small>mm</small></span>
+                </div>
+                <dl class="readout-rows">
+                  <div><dt><i class="dot x"></i>ΔX</dt><dd>−18.853 mm</dd></div>
+                  <div><dt><i class="dot y"></i>ΔY</dt><dd>−86.500 mm</dd></div>
+                  <div><dt><i class="dot z"></i>ΔZ</dt><dd>−10.820 mm</dd></div>
+                </dl>
+                <div class="readout-tags">
+                  <span>Node</span><span>Edge</span><span>Face</span><span>Cell</span>
+                  <span>Mass &amp; Inertia</span><span>Cell quality</span>
+                </div>
+              </div>
+            </div>
+            <p class="card-text"><strong>Measure with precision.</strong> Take distances, angles, and areas straight off the geometry, broken down into ΔX, ΔY, and ΔZ, with snapping to vertices. Select a part, cell, feature, or mesh element—and inspect exact STEP surface areas, volumes, masses, and 3×3 inertia tensors.</p>
+          </li>
+        </ul>
+        <div class="container carousel-controls">
+          <button class="chevron" type="button" data-prev aria-label="Previous">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <button class="chevron" type="button" data-next aria-label="Next">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="formats" class="section">
+      <div class="container">
+        <h2 class="section-title">Formats.</h2>
+        <p class="section-lead">Exact CAD, volume meshes, simulation results, and exports in one native window.</p>
+        <div class="bento">
+          <article class="tile">
+            <h3>CAD &amp; Triangulated</h3>
+            <ul>
+              <li><strong>STEP</strong> <code>.step .stp</code> — exact B-Rep via OpenCASCADE with colors, opacity, layers, and materials</li>
+              <li><strong>STL, OBJ, PLY</strong> <code>.stl .obj .ply</code> — ASCII &amp; binary, with <code>.mtl</code> materials</li>
+            </ul>
+            <p class="tile-note">From SolidWorks, CATIA, NX, Creo, or Inventor, export STEP.</p>
+          </article>
+          <article class="tile">
+            <h3>CFD &amp; Volume Meshes</h3>
+            <ul>
+              <li><strong>CGNS</strong> <code>.cgns</code> — HDF5, MIXED, polyhedral NGON / NFACE, higher-order</li>
+              <li><strong>UGRID</strong> <code>.lb8 .b8 .lb4 .b4.ugrid</code> — boundary names from <code>.mapbc</code></li>
+              <li><strong>Fluent &amp; Gmsh</strong> <code>.msh</code> — ASCII &amp; binary, 2D or 3D</li>
+              <li><strong>OpenFOAM</strong> — serial, decomposed <code>processor*</code>, multi-region, 2D cases</li>
+            </ul>
+          </article>
+          <article class="tile">
+            <h3>Results &amp; Structural FEA</h3>
+            <ul>
+              <li><strong>OpenFOAM &amp; Tecplot</strong> — time series, moving meshes, ASCII <code>.dat .tec</code></li>
+              <li><strong>VTK</strong> <code>.vtk .vtu .vtp .vtm</code> — plus <code>.pvd</code> and <code>.series</code> sequences</li>
+              <li><strong>Nastran</strong> <code>.bdf .nas .dat</code> — bulk data and binary <code>.op2</code> results (MSC &amp; NX)</li>
+            </ul>
+          </article>
+          <article class="tile">
+            <h3>2D Drawings &amp; Export</h3>
+            <ul>
+              <li><strong>DXF</strong> <code>.dxf</code> — ASCII lines, curves, splines, nested blocks, and layers</li>
+              <li><strong>Mesh &amp; CAD Export</strong> — STEP, STL, OBJ, PLY, VTU, CGNS, UGRID, Fluent &amp; Gmsh <code>.msh</code></li>
+              <li><strong>Capture</strong> — up to 4× transparent PNG/TIFF/HEIC images and ProRes/H.264/HEVC videos</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="container">
+        <h2 class="section-title">Install.</h2>
+        <p class="section-lead">Download the native app, or build it from source with Xcode.</p>
+        <div class="install">
+          <article class="tile install-card">
+            <h3>Apple Silicon App (.dmg)</h3>
+            <p>A self-contained ~25 MB native app for Apple Silicon Macs (<code>arm64</code>). Open the <code>.dmg</code> and drag <strong>Mesh Viewer</strong> into <strong>Applications</strong>.</p>
+            <p class="callout"><strong>First launch.</strong> The app isn’t notarized with a paid Apple Developer ID, so macOS blocks it once. Try to open it, then go to <em>System Settings → Privacy &amp; Security</em> and click <em>Open Anyway</em>.</p>
+            <a class="pill" href="https://github.com/mdefontenay/MeshViewer/releases/latest">Download the Latest Release</a>
+            <p class="tile-note">Built exclusively for Apple Silicon Macs.</p>
+          </article>
+          <article class="tile install-card">
+            <h3>Build from Source</h3>
+            <p><strong>1. Build static dependencies.</strong> Requires full <strong>Xcode</strong> (with the Metal Toolchain installed) on an Apple Silicon Mac outside iCloud-synced folders.</p>
+            <div class="code" data-code>
+              <pre><code>git clone https://github.com/mdefontenay/MeshViewer.git
+cd MeshViewer
+./Vendor/build-opencascade.sh
+./Vendor/build-hdf5.sh</code></pre>
+              <button class="copy" type="button" data-copy>Copy</button>
+            </div>
+            <p><strong>2. Build or test.</strong> Open the Xcode project and build the <code>Mesh Viewer</code> scheme in <em>Release</em> mode, or run the test suite and headless preview generator:</p>
+            <div class="code" data-code>
+              <pre><code>./MeshKit/test.sh
+./MeshKit/preview.sh path/to/file.step</code></pre>
+              <button class="copy" type="button" data-copy>Copy</button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <p>Made by <strong>Matthieu de Fontenay</strong>, built with Claude Opus 5.5. Built natively on macOS with
+        <strong>Swift</strong>, <strong>SwiftUI</strong>, and <strong>Metal</strong>, using
+        <a href="https://dev.opencascade.org">OpenCASCADE</a> and <a href="https://www.hdfgroup.org/solutions/hdf5/">HDF5</a>.</p>
+      <div class="footer-row">
+        <span>MIT License © 2026</span>
+        <nav aria-label="Project links">
+          <a href="https://github.com/mdefontenay/MeshViewer">GitHub</a>
+          <a href="https://github.com/mdefontenay/MeshViewer/releases">Releases</a>
+          <a href="https://github.com/mdefontenay/MeshViewer/blob/main/DESIGN.md">Design</a>
+          <a href="https://github.com/mdefontenay/MeshViewer/blob/main/CHANGELOG.md">Changelog</a>
+        </nav>
+      </div>
+    </div>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>
