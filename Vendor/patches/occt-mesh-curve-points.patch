@@ -1,0 +1,36 @@
+--- a/src/ModelingAlgorithms/TKMesh/BRepMeshData/BRepMeshData_Curve.cxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMeshData/BRepMeshData_Curve.cxx
+@@ -22,9 +22,13 @@
+ //=================================================================================================
+ 
+ BRepMeshData_Curve::BRepMeshData_Curve(const occ::handle<NCollection_IncAllocator>& theAllocator)
+-    : myPoints(NCollection_OccAllocator<gp_Pnt>(theAllocator)),
+-      myParameters(NCollection_OccAllocator<double>(theAllocator))
++    // Mesh Viewer: the points come from malloc, not from the model's allocator. Edges are
++    // discretized in parallel and that allocator is shared behind a mutex: up to 40 % of the
++    // meshing time was spent waiting for it. The curve's destructor frees them.
++    : myPoints(NCollection_OccAllocator<gp_Pnt>()),
++      myParameters(NCollection_OccAllocator<double>())
+ {
++  (void)theAllocator;
+ }
+ 
+ //=================================================================================================
+--- a/src/ModelingAlgorithms/TKMesh/BRepMeshData/BRepMeshData_PCurve.cxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMeshData/BRepMeshData_PCurve.cxx
+@@ -26,10 +26,12 @@
+                                          const TopAbs_Orientation   theOrientation,
+                                          const occ::handle<NCollection_IncAllocator>& theAllocator)
+     : IMeshData_PCurve(theDFace, theOrientation),
+-      myPoints2d(NCollection_OccAllocator<gp_Pnt2d>(theAllocator)),
+-      myParameters(NCollection_OccAllocator<double>(theAllocator)),
+-      myIndices(NCollection_OccAllocator<int>(theAllocator))
++      // Mesh Viewer: from malloc, as in BRepMeshData_Curve.
++      myPoints2d(NCollection_OccAllocator<gp_Pnt2d>()),
++      myParameters(NCollection_OccAllocator<double>()),
++      myIndices(NCollection_OccAllocator<int>())
+ {
++  (void)theAllocator;
+ }
+ 
+ //=================================================================================================

@@ -19,6 +19,9 @@ struct ViewCommands: Commands {
                     window?.showsInspector.toggle()
                 }
                 .keyboardShortcut("i", modifiers: [.control, .command])
+                Button("Show Info") { window?.showsInfo.toggle() }
+                    .keyboardShortcut("i", modifiers: .command)
+                    .disabled(window?.hasModel != true)
                 ForEach(window?.availableInspectorSections ?? InspectorSection.allCases) { section in
                     if section == .measure {
                         // The Measure tool: checked while clicks pick points.
@@ -26,9 +29,11 @@ struct ViewCommands: Commands {
                             get: { window?.isMeasuring ?? false },
                             set: { window?.setMeasuring($0) }))
                             .keyboardShortcut(section.key, modifiers: [.control, .command])
+                            .disabled(window?.isEnabled(section) == false) // a plot tab: Analyze only
                     } else {
                         Button(String(localized: section.title)) { window?.showInspector(section) }
                             .keyboardShortcut(section.key, modifiers: [.control, .command])
+                            .disabled(window?.isEnabled(section) == false)
                     }
                 }
             }
@@ -62,21 +67,34 @@ struct ViewCommands: Commands {
                 Button("Rotate Camera 90° Left") { window?.viewport.rotateLeft() }
                     .keyboardShortcut("l")
                 Divider()
-                Toggle("Faces", isOn: Binding(
-                    get: { window?.viewport.showsFaces ?? true },
-                    set: { window?.viewport.setFaces($0) }))
-                    .keyboardShortcut("1", modifiers: [.option, .command])
-                Toggle("Feature Edges", isOn: Binding(
-                    get: { window?.viewport.showsFeatureEdges ?? false },
-                    set: { window?.viewport.setFeatureEdges($0) }))
-                    .keyboardShortcut("3", modifiers: [.option, .command])
-                // Line width and hiding while moving: Settings ▸ Appearance.
-                Toggle("Mesh Edges", isOn: Binding(
-                    get: { window?.viewport.showsMeshEdges ?? false },
-                    set: { window?.viewport.setMeshEdges($0) }))
-                    .keyboardShortcut("2", modifiers: [.option, .command])
-                Divider()
-                ForEach(SceneHelperItem.all) { item in
+                if window?.isDrawing != true { // a drawing always shows its faces and lines
+                    if window?.viewport.isLineModel == true {
+                        Toggle("Nodes", isOn: Binding(
+                            get: { window?.viewport.showsNodes ?? true },
+                            set: { window?.viewport.setNodes($0) }))
+                            .keyboardShortcut("2", modifiers: [.option, .command])
+                        Toggle("Lines", isOn: Binding(
+                            get: { window?.viewport.showsLines ?? true },
+                            set: { window?.viewport.setLines($0) }))
+                            .keyboardShortcut("3", modifiers: [.option, .command])
+                    } else {
+                        Toggle("Faces", isOn: Binding(
+                            get: { window?.viewport.showsFaces ?? true },
+                            set: { window?.viewport.setFaces($0) }))
+                            .keyboardShortcut("1", modifiers: [.option, .command])
+                        Toggle("Feature Edges", isOn: Binding(
+                            get: { window?.viewport.showsFeatureEdges ?? false },
+                            set: { window?.viewport.setFeatureEdges($0) }))
+                            .keyboardShortcut("3", modifiers: [.option, .command])
+                        // Line width and hiding while moving: Settings ▸ Appearance.
+                        Toggle("Mesh Edges", isOn: Binding(
+                            get: { window?.viewport.showsMeshEdges ?? false },
+                            set: { window?.viewport.setMeshEdges($0) }))
+                            .keyboardShortcut("2", modifiers: [.option, .command])
+                    }
+                    Divider()
+                }
+                ForEach(SceneHelperItem.offered(isDrawing: window?.isDrawing == true, isLineModel: window?.viewport.isLineModel == true)) { item in
                     Toggle(item.title, isOn: Binding(
                         get: { window?.viewport.shows(item.helper) ?? false },
                         set: { window?.viewport.setHelper(item.helper, $0) }))
@@ -89,7 +107,8 @@ struct ViewCommands: Commands {
                     .keyboardShortcut("k")
                     .disabled(window?.section.isAvailable != true)
             }
-            .disabled(window?.hasModel != true)
+            // A plot tab covers the 3D view: its controls are gray, as in the toolbar.
+            .disabled(window?.hasModel != true || window?.isPlotShown == true)
             Divider()
         }
     }
@@ -101,6 +120,18 @@ struct EditCommands: Commands {
     @FocusedValue(\.window) private var window
 
     var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            Button(window?.undoTitle.map { String(localized: "Undo \($0)") } ?? String(localized: "Undo")) {
+                if NSApp.keyWindow?.firstResponder is NSText { send(Selector(("undo:"))) } else { window?.undo() }
+            }
+            .keyboardShortcut("z")
+            .disabled(window?.undoTitle == nil && !(NSApp.keyWindow?.firstResponder is NSText))
+            Button(window?.redoTitle.map { String(localized: "Redo \($0)") } ?? String(localized: "Redo")) {
+                if NSApp.keyWindow?.firstResponder is NSText { send(Selector(("redo:"))) } else { window?.redo() }
+            }
+            .keyboardShortcut("z", modifiers: [.shift, .command])
+            .disabled(window?.redoTitle == nil && !(NSApp.keyWindow?.firstResponder is NSText))
+        }
         CommandGroup(replacing: .pasteboard) {
             Button("Cut") { send(#selector(NSText.cut(_:))) }
                 .keyboardShortcut("x")

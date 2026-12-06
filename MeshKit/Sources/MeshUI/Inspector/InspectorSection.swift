@@ -43,17 +43,17 @@ enum InspectorSection: Int, CaseIterable, Identifiable {
     var tabs: [InspectorTab] {
         switch self {
         case .display: [.section, .edit]
-        case .measure: [.measure, .cellQuality]
-        case .analyze: [.contour, .plot, .inflation]
+        case .measure: [.measure, .cellQuality, .probes]
+        case .analyze: [.postProcessing, .inflation]
         }
     }
 }
 
 /// A subsection, shown as a tab under the section's icon.
-enum InspectorTab: Hashable {
+enum InspectorTab: String, Hashable {
     case section, edit
-    case measure, cellQuality
-    case contour, plot, inflation
+    case measure, cellQuality, probes
+    case postProcessing, inflation
 
     var title: LocalizedStringResource {
         switch self {
@@ -61,9 +61,19 @@ enum InspectorTab: Hashable {
         case .edit: "Edit"
         case .measure: "Measure"
         case .cellQuality: "Cell Quality"
-        case .contour: "Contour"
-        case .plot: "Plot"
+        case .probes: "Probes"
+        case .postProcessing: "Post-processing"
         case .inflation: "Inflation"
+        }
+    }
+}
+
+extension InspectorTab {
+    /// A tab remembered for a file: Contour and Plot (before 3.0b1's Post-processing) are Post-processing.
+    init?(stored: String) {
+        switch stored {
+        case "contour", "plot": self = .postProcessing
+        default: self.init(rawValue: stored)
         }
     }
 }

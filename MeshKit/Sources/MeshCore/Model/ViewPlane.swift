@@ -27,6 +27,57 @@ public enum ViewPlane {
         return normal
     }
 
+    // MARK: - 1D
+
+    /// 1D models (DESIGN.md §5.15): the unit direction of the line all the nodes lie on (within
+    /// `tolerance` of the diagonal), nil otherwise. From the bounds when the line runs along an
+    /// axis; otherwise one pass over the nodes (call it off the main thread for a big model).
+    public static func line(_ model: MeshModel) -> SIMD3<Double>? {
+        guard let flat = flatAxes(model) else { return nil }
+        if flat.count == 2 { return axisAlignedLine(model) }
+        guard flat.count < 2 else { return nil }
+        let tolerance = simd_length(model.bounds.size) * Self.tolerance
+        let points = model.positions.pointer
+        func point(_ i: Int) -> SIMD3<Double> {
+            SIMD3(Double(points[i * 3]), Double(points[i * 3 + 1]), Double(points[i * 3 + 2]))
+        }
+        let count = model.nodeCount, step = max(count / 4096, 1)
+        let a = point(0)
+        guard let b = stride(from: 0, to: count, by: step).map(point).max(by: { simd_distance($0, a) < simd_distance($1, a) }),
+              simd_distance(a, b) > tolerance else { return nil }
+        let along = simd_normalize(b - a)
+        for i in 0..<count {
+            let d = point(i) - a
+            if simd_length(d - along * simd_dot(d, along)) > tolerance { return nil }
+        }
+        return along
+    }
+
+    /// A line along an axis, from the bounds alone: O(1).
+    public static func axisAlignedLine(_ model: MeshModel) -> SIMD3<Double>? {
+        guard let flat = flatAxes(model), flat.count == 2, let axis = (0..<3).first(where: { !flat.contains($0) }) else { return nil }
+        var d = SIMD3<Double>.zero
+        d[axis] = 1
+        return d
+    }
+
+    /// The axes along which the model has no size; nil if it can't be a line.
+    private static func flatAxes(_ model: MeshModel) -> [Int]? {
+        guard model.cad == nil, !model.isDrawing, !model.bounds.isEmpty, model.nodeCount >= 2 else { return nil }
+        let size = model.bounds.size
+        let diagonal = simd_length(size)
+        guard diagonal > 0 else { return nil }
+        return (0..<3).filter { size[$0] <= diagonal * Self.tolerance }
+    }
+
+    /// The side a 1D model is looked at from: square to the line, as near +Z as it can be (a line
+    /// along Z: from −Y, so it stands upright as in the front view).
+    public static func normal(forLine direction: SIMD3<Double>) -> SIMD3<Double> {
+        let preferred: SIMD3<Double> = abs(direction.z) > max(abs(direction.x), abs(direction.y)) ? [0, -1, 0] : [0, 0, 1]
+        let n = preferred - direction * simd_dot(preferred, direction)
+        return simd_length(n) > 1e-9 ? simd_normalize(n) : SIMD3(0, -1, 0)
+    }
+
     private static func isCandidate(_ model: MeshModel) -> Bool {
         model.cad == nil && !model.bounds.isEmpty && model.nodeCount >= 3 && simd_length(model.bounds.size) > 0
     }

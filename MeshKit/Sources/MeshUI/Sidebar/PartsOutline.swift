@@ -92,6 +92,8 @@ final class PartsOutlineController: NSObject {
         track { controller in
             _ = controller.parts.hidden
             _ = controller.parts.colorOverrides
+            _ = controller.parts.usesFileColors // File Colors or Random Colors
+            _ = controller.model.caseMotion // the moving parts, once found (§5.12)
             controller.updateVisibleRows()
         }
     }
@@ -168,7 +170,7 @@ final class PartsOutlineController: NSObject {
     }
 
     static func ms(_ duration: Duration) -> String {
-        (Double(duration / .microseconds(1)) / 1000).formatted(.number.precision(.fractionLength(2)))
+        (Double(duration / .microseconds(1)) / 1000).limited(decimals: 2...2)
     }
 
     /// The checkboxes and names of the rows on screen (after hiding or showing parts).
@@ -260,7 +262,7 @@ final class PartsOutlineController: NSObject {
 
     // MARK: - Renaming
 
-    func canRename(_ node: PartNode) -> Bool { node.kind != .mcMaster }
+    func canRename(_ node: PartNode) -> Bool { node.kind != .mcMaster && node.kind != .material }
 
     /// Starts editing a row's name in place (Return, or Rename… in the menu).
     func beginRename(row: Int) {
@@ -306,7 +308,7 @@ final class PartsOutlineController: NSObject {
                     expandedKeys.insert(node.key[...slash] + String(decoding: base, as: UTF8.self))
                 }
             case .custom(let id): result = parts.rename(customGroup: id, to: newName)
-            case .mcMaster: result = .unchanged
+            case .mcMaster, .material: result = .unchanged
             }
         }
         outlineView.window?.makeFirstResponder(outlineView)
@@ -332,8 +334,11 @@ final class PartsOutlineController: NSObject {
         let name: String
         switch node.kind {
         case .part(let id):
-            name = parts.name(of: id)
-            cell.showSwatch(parts.color(of: id))
+            // A part repeated in the file shows how many times ("Bolt ×3"); the tip has the file's other data.
+            let repeats = parts.catalog.repeats(ofPart: id)
+            name = repeats > 1 ? String(localized: "\(parts.name(of: id)) ×\(repeats)") : parts.name(of: id)
+            cell.showSwatch(parts.color(of: id), isLine: parts.isLineBoundary(id))
+            cell.toolTip = parts.details(of: id)
         case .assembly:
             name = node.name
             cell.showSymbol("square.3.layers.3d")
@@ -345,8 +350,13 @@ final class PartsOutlineController: NSObject {
             cell.showSymbol("folder")
         case .mcMaster:
             name = String(localized: "\(node.name) (\(node.parts.count))")
-            cell.showSymbol("wrench.adjustable")
+            cell.showSymbol("m.square")
+        case .material:
+            name = String(localized: "\(node.name) (\(node.parts.count))")
+            cell.showSymbol("cube.transparent")
         }
+        let moving = model.movingParts
+        cell.showsMotion(!moving.isEmpty && node.parts.contains { moving.contains($0) })
         if node !== renaming { cell.label.stringValue = name }
         cell.label.textColor = hiddenCount == node.parts.count ? .secondaryLabelColor : .labelColor
         cell.checkbox.setAccessibilityLabel(String(localized: "Show \(name)"))
@@ -452,7 +462,7 @@ final class PartsOutlineView: NSOutlineView {
 }
 
 extension ViewerPreferences.PartsListDensity {
-    var rowHeight: CGFloat { self == .comfortable ? 30 : 22 }
+    var rowHeight: CGFloat { self == .comfortable ? 26 : 22 }
 }
 
 /// A row: visibility checkbox, color (parts) or symbol (assemblies and groups), name.
@@ -464,6 +474,9 @@ final class PartCellView: NSTableCellView {
     private let swatch = NSView()
     private let symbol = NSImageView()
     private var symbolName: String?
+    private var showsLineSwatch = false
+    /// A case's parts that move (DESIGN.md §5.12), at the end of the row.
+    private let motionBadge = NSImageView()
     var density = ViewerPreferences.PartsListDensity.compact {
         didSet { if density != oldValue { needsLayout = true } }
     }
@@ -482,7 +495,11 @@ final class PartCellView: NSTableCellView {
         label.cell?.truncatesLastVisibleLine = true
         label.isEditable = false
         textField = label
-        for view in [checkbox, swatch, symbol, label] { addSubview(view) }
+        motionBadge.symbolConfiguration = .init(pointSize: 10, weight: .regular)
+        motionBadge.contentTintColor = .secondaryLabelColor
+        motionBadge.isHidden = true
+        motionBadge.toolTip = String(localized: "Moving")
+        for view in [checkbox, swatch, symbol, label, motionBadge] { addSubview(view) }
     }
 
     /// Frames, not Auto Layout: a new list builds every visible row again, and constraints made
@@ -495,17 +512,26 @@ final class PartCellView: NSTableCellView {
         checkbox.frame = NSRect(x: comfortable ? 4 : 0, y: (h - checkbox.frame.height) / 2, width: checkbox.frame.width, height: checkbox.frame.height)
         let x = checkbox.frame.maxX + (comfortable ? 8 : 4)
         let side: CGFloat = comfortable ? 12 : 10
-        swatch.frame = NSRect(x: x, y: (h - side) / 2, width: side, height: side)
+        let thickness: CGFloat = showsLineSwatch ? 3 : side
+        swatch.frame = NSRect(x: x, y: (h - thickness) / 2, width: side, height: thickness)
         symbol.frame = NSRect(x: x - 2, y: (h - 14) / 2, width: 14, height: 14)
         let labelX = x + (comfortable ? 22 : 16)
         let height = label.intrinsicContentSize.height
-        label.frame = NSRect(x: labelX, y: (h - height) / 2, width: max(0, bounds.width - labelX - 4), height: height)
+        let badge: CGFloat = motionBadge.isHidden ? 0 : 16
+        motionBadge.frame = NSRect(x: bounds.width - 18, y: (h - 14) / 2, width: 14, height: 14)
+        label.frame = NSRect(x: labelX, y: (h - height) / 2, width: max(0, bounds.width - labelX - 4 - badge), height: height)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
 
-    func showSwatch(_ color: SIMD3<Float>) {
+    /// A surface shows a rounded square of its color, a line boundary a thin bar.
+    func showSwatch(_ color: SIMD3<Float>, isLine: Bool = false) {
+        if isLine != showsLineSwatch {
+            showsLineSwatch = isLine
+            swatch.layer?.cornerRadius = isLine ? 1.5 : 5
+            needsLayout = true
+        }
         swatch.isHidden = false
         symbol.isHidden = true
         swatch.layer?.backgroundColor = CGColor(srgbRed: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: 1)
@@ -519,6 +545,18 @@ final class PartCellView: NSTableCellView {
         let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
         symbolImages[name] = image
         return image
+    }
+
+    var showsMotionBadge: Bool { !motionBadge.isHidden }
+
+    func showsMotion(_ moving: Bool) {
+        guard motionBadge.isHidden == moving else { return }
+        if moving, motionBadge.image == nil {
+            motionBadge.image = Self.symbolImage("move.3d")
+            motionBadge.setAccessibilityLabel(String(localized: "Moving"))
+        }
+        motionBadge.isHidden = !moving
+        needsLayout = true
     }
 
     func showSymbol(_ name: String) {

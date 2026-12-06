@@ -56,6 +56,13 @@ extension SharedArray {
         _ = UnsafeMutableBufferPointer(start: pointer, count: count).initialize(from: elements)
     }
 
+    /// A new shared array with the same elements (a mesh's positions kept before they're moved).
+    public func copy() -> SharedArray<Element> {
+        let out = SharedArray<Element>(count: count)
+        out.pointer.update(from: pointer, count: count)
+        return out
+    }
+
     /// Copies the elements out (for tests and small arrays).
     public var array: [Element] { Array(buffer) }
 }

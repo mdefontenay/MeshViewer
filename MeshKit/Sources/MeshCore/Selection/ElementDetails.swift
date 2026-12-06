@@ -73,9 +73,10 @@ public struct ElementDetails: Sendable, Equatable {
             details.nodes = model.cellNodes(triangles)
             if let cells { details.number = model.cellNumber(ofCell: triangles, index: cells) + 1 }
         case .meshFace(_, let t):
-            measureTriangles([t])
-            let (a, b, c) = model.nodes(ofTriangle: t)
-            details.nodes = [a, b, c]
+            // The whole face as the file stores it (a quad is one face, not its two triangles).
+            let triangles = model.cellTriangles(containing: t)
+            measureTriangles(triangles)
+            details.nodes = model.cellNodes(triangles)
             details.number = t + 1
         case .featureFace(_, let face):
             if let cad = model.cad {
@@ -99,6 +100,8 @@ public struct ElementDetails: Sendable, Equatable {
         case .line(_, let segments):
             guard let lines = model.lines else { break }
             measureSegments(segments.lazy.map { (lines.nodes[2 * $0], lines.nodes[2 * $0 + 1]) })
+        case .lineCrossing(_, let at):
+            details.position = at + model.origin
         case .meshNode(_, let node), .featureNode(_, let node):
             details.nodes = [node]
             details.position = position(node)

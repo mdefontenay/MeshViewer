@@ -5,6 +5,9 @@
 #define MeshShaderTypes_h
 
 #include <simd/simd.h>
+#ifndef __METAL_VERSION__
+#include <stdbool.h>
+#endif
 
 /// Buffer slots of the surface shaders.
 enum {
@@ -21,7 +24,7 @@ enum {
     MVBufferPartTransforms = 10, // float4x4 per part: stored positions → shown (CAD placements, Edit tool)
     MVBufferDrawPart = 11,     // uint: the part a draw shows (CAD models), or whose transform it uses (moved meshes)
     MVBufferIndices = 12,      // uint × 3 per triangle (highlights pull them)
-    MVBufferHighlightList = 13, // highlights: uint triangles, uint4 segments (a, b, part), uint2 nodes (node, part)
+    MVBufferHighlightList = 13, // highlights: uint triangles, uint4 segments (a, b, part), uint2 nodes (node, part), float3 crossings
     MVBufferHighlight = 14,    // MVHighlightUniforms
     MVBufferSection = 15,      // MVSectionUniforms (cut, fill, plane square)
     MVBufferSectionTriangles = 16, // MVSectionTriangle per cut triangle
@@ -30,6 +33,22 @@ enum {
     MVBufferQuality = 19,      // MVQualityUniforms (Cell Quality's colors and bad cells)
     MVBufferQualityValues = 20, // float per cell: the chosen measure
     MVBufferQualityCells = 21, // surfaces: uint per triangle, its cell (MVQualityNoCell: none)
+    MVBufferContour = 22,      // MVContourUniforms (Contour tool's colors)
+    MVBufferContourValues = 23, // float per node, or per triangle (MVContourUniforms.perTriangle)
+    MVBufferFlowPositions = 24, // packed_float3 per flow point
+    MVBufferFlowTimes = 25,    // float per flow point
+    MVBufferFlowValues = 26,   // float per flow point: the value colored by
+    MVBufferFlowSegments = 27, // uint per segment: its first point
+    MVBufferFlow = 28,         // MVFlowUniforms
+    MVBufferFlowJumps = 29,    // float per flow point: the cells its segment jumps over
+    MVBufferFlowParticleLines = 30, // MVFlowParticleLine per flow line (particles)
+    // Arrows (DESIGN.md §8.15) reuse the lines' slots, `arrowSamples` per arrow.
+    MVBufferFlowArrowPositions = 24, // packed_float3 per sample
+    MVBufferFlowArrowDirections = 25, // packed_float3 per sample: unit (zero where the flow stops)
+    MVBufferFlowArrowValues = 26,    // float per sample: the value colored by
+    MVBufferFlowArrowSpeeds = 27,    // float per sample
+    MVBufferFlowArrowFacings = 29,   // packed_float3 per arrow: the surface it lies on (zero: none)
+    MVBufferFlowArrowDurations = 30, // float2 per arrow: its path's time (0: still), its cell's size ÷ the typical one's
 };
 
 /// A mesh triangle's part word: the part in the low 28 bits, flags in the top 4 (TriangleFlags in
@@ -370,7 +389,7 @@ typedef struct {
     simd_float4 toward;         // xyz: unit vector toward the viewer
     simd_float4 right;          // xyz: the camera's right, model space
     simd_float4 up;             // xyz: the camera's up, model space
-    simd_float4 visible;        // what the panels leave visible, pixels from the drawable's center (y up): min xy, max xy
+    simd_float4 visible;        // where labels may show (the whole drawable), pixels from its center (y up): min xy, max xy
     simd_float4 ink;            // rgb: lines and labels (linear), a: unused
     simd_float2 size;           // drawable, pixels
     simd_float2 indicator;      // the axis indicator's center, pixels from the drawable's center (y up)
@@ -403,6 +422,21 @@ enum {
     MVHelperLabelIndicator = 2, // at the axis indicator's tip
 };
 
+/// A label shows only while its anchor (the tick, or the middle of the axis) is in the window
+/// (`MVHelperFrame.visible`, same space as the anchor). Labels never stick to the border.
+static inline bool MVHelperAnchorVisible(simd_float2 anchor, simd_float4 visible) {
+    return anchor.x >= visible.x && anchor.y >= visible.y && anchor.x <= visible.z && anchor.y <= visible.w;
+}
+
+/// Whether two label boxes (centers and sizes, same unit) overlap, with `gap` between them.
+static inline bool MVHelperLabelsOverlap(simd_float2 centerA, simd_float2 sizeA,
+                                         simd_float2 centerB, simd_float2 sizeB, float gap) {
+    float dx = centerA.x - centerB.x, dy = centerA.y - centerB.y;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    return dx < (sizeA.x + sizeB.x) * 0.5f + gap && dy < (sizeA.y + sizeB.y) * 0.5f + gap;
+}
+
 /// One draw of a helper vertex function: its color and what it's for.
 typedef struct {
     simd_float4 color;          // linear RGB, a = opacity
@@ -410,5 +444,101 @@ typedef struct {
     float halfWidth;            // lines, pixels
     uint32_t reserved[2];
 } MVHelperDraw;
+
+
+/// The Contour tool's colors (DESIGN.md §8.12): `display = a × value + b` (the unit shown), then
+/// its place on the scale samples the color map (a 256 × 1 texture). Uniforms only: changing the
+/// range, scale, map or bands rebuilds nothing.
+typedef struct {
+    float a;
+    float b;
+    float low;                  // the scale's ends, in the unit shown (log10 of them when logScale)
+    float high;
+    uint32_t logScale;
+    uint32_t valueSource;       // 0: a value per node; 1: per triangle (cell-centered), drawn flat; 2: per part (CAD);
+                                // 3, 4, 5: the X, Y or Z of the point drawn (CAD), plus coordinateOffset
+    uint32_t bands;             // 0: smooth; else that many bands of one color
+    float coordinateOffset;     // the model's origin on that axis
+    uint32_t triangleCount;     // the mesh's: quads are found by their neighbours' flags
+    simd_float4 missing;        // linear RGB of values the zone doesn't have
+} MVContourUniforms;
+
+/// Flow lines and arrows (DESIGN.md §8.15), colored as a contour. Uniforms only change for the
+/// look, the time shown (pathlines) and the animation's phase: the geometry stays.
+#define MVFlowArrowSides 8
+#define MVFlowArrowFlatVertices 9
+typedef struct {
+    MVContourUniforms colors;
+    float width;                // lines: half width in pixels; tubes: radius in the model's length
+    uint32_t tube;              // 1: a shaded tube
+    float timeLow;              // points with times outside [timeLow, timeHigh] are hidden (pathlines)
+    float timeHigh;
+    float phase;                // animation: the releases' fraction now, 0–1 (lines); the flow's time (arrows)
+    float spacing;              // the time between particles along lines; 0: no animation
+    float arrowLength;          // in the model's length
+    uint32_t arrowSamples;      // points per arrow (1: still; more: along its path, evenly in time)
+    uint32_t solid;             // 1: everything in solidColor (linear RGB), not by value
+    float maximumJump;          // segments jumping over more cells aren't drawn
+    uint32_t linesHidden;       // 1: lines show only their highlights (the lines themselves are off)
+    uint32_t cycle;             // particles: the releases so far (whole part, wrapping)
+    float particleSize;         // particles: half their size in pixels
+    uint32_t lineCount;         // particles: the lines in MVBufferFlowParticleLines
+    uint32_t arrowFlat;         // 1: flat arrows (in their surface, else facing the viewer); 0: shaft and cone
+    float arrowMaxSpeed;        // Scale by Magnitude: the speed of the longest arrow; 0: all one length
+    uint32_t arrowCellScaled;   // 1: each arrow scaled by its cell's size (Scale by Surrounding Cells)
+    float arrowStretch;         // the arrows' length alone, times their size (thickness unchanged)
+    float arrowThickness;       // the arrows' thickness alone, times their size (length unchanged)
+    float arrowAnchor;          // how far along the arrow its point is: 0 tail, 0.5 middle, 1 tip
+    simd_float4 solidColor;
+} MVFlowUniforms;
+
+/// A flow line's particles (DESIGN.md §8.15): its points and the particles running along it,
+/// `count` of them from `firstParticle` (instances), one released every `spacing` of time.
+typedef struct {
+    uint32_t first;             // its first point
+    uint32_t last;              // its last point
+    uint32_t firstParticle;
+    uint32_t count;
+} MVFlowParticleLine;
+
+/// The gradient kernels' slots and counts (Contour.metal).
+enum {
+    MVContourBufferUniforms = 0,
+    MVContourBufferPositions = 1,
+    MVContourBufferIndices = 2,
+    MVContourBufferVertexNodes = 3,
+    MVContourBufferValues = 4,   // float per node, or per triangle (cell values)
+    MVContourBufferSums = 5,     // float × 4 per node: Σ area × (gradient, or value), Σ area
+    MVContourBufferOutput = 6,   // float per node
+    MVContourBufferTriangleParts = 7, // part word per triangle (flags on top): quads found again
+};
+
+typedef struct {
+    uint32_t triangleCount;
+    uint32_t nodeCount;
+    uint32_t reserved[2];
+} MVContourKernelUniforms;
+
+#ifdef __METAL_VERSION__
+/// NaN, tested by its bits (fast math may drop `isnan`): a value the field doesn't have.
+static inline bool MVContourMissing(float v) {
+    return (as_type<uint>(v) & 0x7FFFFFFFu) > 0x7F800000u;
+}
+
+/// A value's place on the contour's scale, 0 to 1 (log: values ≤ 0 at 0, Lessons §7).
+static inline float MVContourPosition(float value, constant MVContourUniforms &u) {
+    float d = u.a * value + u.b;
+    float span = u.high - u.low;
+    float t;
+    if (u.logScale) {
+        t = d > 0 ? (metal::log10(d) - u.low) / span : 0;
+    } else {
+        t = (d - u.low) / span;
+    }
+    t = span > 0 ? metal::saturate(t) : 0.5f;
+    if (u.bands > 0) t = (metal::min(metal::floor(t * float(u.bands)), float(u.bands) - 1) + 0.5f) / float(u.bands);
+    return t;
+}
+#endif
 
 #endif

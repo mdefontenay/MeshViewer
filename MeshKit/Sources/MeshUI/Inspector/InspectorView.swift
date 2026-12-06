@@ -9,15 +9,20 @@ struct InspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            tabBar
+            // A drawing has only the Measure section: no tabs.
+            if !model.isDrawing { tabBar }
             // Scrolls rather than grows: content taller than the window would make the panels
             // taller than it, and the whole window's layout (sidebar, 3D view) would move down.
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
                     content
+                    // Every tab ends with a separator.
+                    Divider().padding(.horizontal, UIStandards.Inspector.horizontalPadding)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            // The tab change animates the pill only: the content (and its closing separator) swaps in place.
+            .transaction { $0.animation = nil }
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }
@@ -32,40 +37,56 @@ struct InspectorView: View {
             }
         case .measure:
             if let meshModel = document.loaded?.model {
-                // The Measure tool, then what's selected (room for Measure Selected).
-                panel { MeasurePanel(measure: model.measure) }
-                Divider().padding(.horizontal, 16)
+                // The Measure tool, then Measure Selected (or a hint when nothing is selected).
+                panel { MeasurePanel(measure: model.measure, model: model) }
+                Divider().padding(.horizontal, UIStandards.Inspector.horizontalPadding)
                 panel { SelectionInspector(model: model, meshModel: meshModel) }
             }
         case .edit:
             if document.loaded != nil {
                 panel { EditInspector(edit: model.edit, selection: model.parts.selection) }
             }
+        case .probes:
+            // Gray and unclickable unless a contour tab is selected.
+            if document.loaded != nil {
+                panel { ProbesPanel(contour: model.contour) }
+            }
         case .cellQuality:
             // Gray on CAD and surface files, but clickable: it says why.
             if document.loaded != nil {
                 panel { QualityPanel(quality: model.quality) }
             }
-        case .contour, .plot, .inflation:
+        case .postProcessing:
+            // Gray and unclickable on files without fields.
+            if document.loaded != nil {
+                panel { PostProcessingInspector(contour: model.contour) }
+            }
+        case .inflation:
             EmptyView()
         }
     }
 
     private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.horizontal, UIStandards.Inspector.horizontalPadding)
+            .padding(.vertical, UIStandards.Inspector.verticalPadding)
     }
 
-    /// Whether a tab can be clicked: Section needs a 3D model.
+    /// Whether a tab can be clicked: Section needs a 3D model, Cell Quality needs cells,
+    /// Post-processing fields, Probes a contour tab; on a plot tab, only Post-processing.
     private func isEnabled(_ tab: InspectorTab) -> Bool {
-        tab != .section || model.section.isAvailable
+        guard model.isEnabled(tab) else { return false }
+        switch tab {
+        case .section: return model.section.isAvailable
+        case .cellQuality: return document.loaded == nil || model.quality.isAvailable
+        case .postProcessing: return model.contour.isAvailable
+        case .probes: return model.probesAvailable
+        default: return true
+        }
     }
 
-    /// Gray: can't be clicked, or (Cell Quality without cells) shows only why.
-    private func isDimmed(_ tab: InspectorTab) -> Bool {
-        !isEnabled(tab) || (tab == .cellQuality && document.loaded != nil && !model.quality.isAvailable)
-    }
+    /// Gray: can't be clicked.
+    private func isDimmed(_ tab: InspectorTab) -> Bool { !isEnabled(tab) }
 
     private var tabBar: some View {
         let tabs = model.inspectorSection.tabs
@@ -74,15 +95,16 @@ struct InspectorView: View {
             ForEach(Array(tabs.enumerated()), id: \.element) { index, item in
                 let isSelected = (tab == item)
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(UIStandards.InspectorTabs.animation) {
                         model.inspectorTab = item
                     }
                 } label: {
-                    Text(item.title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? .white : .primary.opacity(isDimmed(item) ? 0.35 : 0.85))
+                    Text(model.title(item))
+                        .font(.system(size: UIStandards.Fonts.tabSize, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : .primary.opacity(isDimmed(item) ? UIStandards.InspectorTabs.dimmedOpacity
+                                                                                 : UIStandards.InspectorTabs.titleOpacity))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, UIStandards.InspectorTabs.titlePadding)
                         .background {
                             if isSelected {
                                 Capsule()
@@ -98,14 +120,14 @@ struct InspectorView: View {
                 if index < tabs.count - 1 {
                     let nextSelected = (tabs[index + 1] == tab)
                     Rectangle()
-                        .fill(Color.primary.opacity(!isSelected && !nextSelected ? 0.18 : 0))
-                        .frame(width: 1, height: 14)
+                        .fill(Color.primary.opacity(!isSelected && !nextSelected ? UIStandards.Colors.stripDividerOpacity : 0))
+                        .frame(width: 1, height: UIStandards.InspectorTabs.dividerHeight)
                 }
             }
         }
-        .padding(3)
-        .background(.fill.tertiary, in: Capsule())
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(UIStandards.InspectorTabs.trackPadding)
+        .background(UIStandards.Colors.track, in: Capsule())
+        .padding(.horizontal, UIStandards.InspectorTabs.horizontalPadding)
+        .padding(.vertical, UIStandards.InspectorTabs.verticalPadding)
     }
 }

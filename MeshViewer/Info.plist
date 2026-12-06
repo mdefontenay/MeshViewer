@@ -33,6 +33,15 @@
 			</dict>
 		</dict>
 		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.nastran</string>
+			<key>UTTypeDescription</key><string>Nastran Bulk Data</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>bdf</string><string>nas</string></array>
+			</dict>
+		</dict>
+		<dict>
 			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.dxf</string>
 			<key>UTTypeDescription</key><string>DXF Drawing</string>
 			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
@@ -57,6 +66,33 @@
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key><array><string>msh</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.vtk</string>
+			<key>UTTypeDescription</key><string>VTK File</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>vtk</string><string>vtu</string><string>vtp</string><string>vtm</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.vtkseries</string>
+			<key>UTTypeDescription</key><string>VTK Time Series</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>pvd</string><string>series</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mdefontenay.meshviewer.foam</string>
+			<key>UTTypeDescription</key><string>OpenFOAM Case File</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>foam</string></array>
 			</dict>
 		</dict>
 	</array>
@@ -117,6 +153,12 @@
 			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.tecplot</string></array>
 		</dict>
 		<dict>
+			<key>CFBundleTypeName</key><string>Nastran Bulk Data</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Default</string>
+			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.nastran</string></array>
+		</dict>
+		<dict>
 			<key>CFBundleTypeName</key><string>DXF Drawing</string>
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>Default</string>
@@ -133,6 +175,24 @@
 			<key>CFBundleTypeRole</key><string>Viewer</string>
 			<key>LSHandlerRank</key><string>Default</string>
 			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.msh</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>VTK File</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Default</string>
+			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.vtk</string><string>com.mdefontenay.meshviewer.vtkseries</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>OpenFOAM Case File</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Default</string>
+			<key>LSItemContentTypes</key><array><string>com.mdefontenay.meshviewer.foam</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>OpenFOAM Case</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>None</string>
+			<key>LSItemContentTypes</key><array><string>public.folder</string></array>
 		</dict>
 	</array>
 	<key>MVBetaNumber</key>

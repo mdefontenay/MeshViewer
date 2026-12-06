@@ -7,22 +7,22 @@ public enum MeshingLevel: Int, CaseIterable, Sendable, Comparable {
     /// Largest distance between a triangle and the surface, as a fraction of the model's diagonal.
     public var linearDeflection: Double {
         switch self {
-        case .veryCoarse: 0.004
-        case .coarse: 0.002
-        case .medium: 0.001
-        case .fine: 0.0004
-        case .veryFine: 0.00015
+        case .veryCoarse: 0.002
+        case .coarse: 0.001
+        case .medium: 0.0004
+        case .fine: 0.00015
+        case .veryFine: 0.00006
         }
     }
 
     /// Largest angle between neighboring triangles, in radians.
     public var angularDeflection: Double {
         let degrees: Double = switch self {
-        case .veryCoarse: 40
-        case .coarse: 28
-        case .medium: 20
-        case .fine: 12
-        case .veryFine: 6
+        case .veryCoarse: 28
+        case .coarse: 20
+        case .medium: 12
+        case .fine: 6
+        case .veryFine: 3
         }
         return degrees * .pi / 180
     }

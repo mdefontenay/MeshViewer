@@ -7,13 +7,16 @@ final class CADCallbacks: Sendable {
     private let progress: @Sendable (Double) -> Void
     private let cancelled = Atomic<Bool>(false)
     private let phase = Mutex((base: 0.0, span: 1.0, reported: 0.0))
+    /// A preview's stop (its budget ran out), seen by OpenCASCADE like a cancellation.
+    private let stop: CADStop?
 
-    init(progress: @escaping @Sendable (Double) -> Void) {
+    init(progress: @escaping @Sendable (Double) -> Void, stop: CADStop? = nil) {
         self.progress = progress
+        self.stop = stop
     }
 
     func cancel() { cancelled.store(true, ordering: .relaxed) }
-    var isCancelled: Bool { cancelled.load(ordering: .relaxed) }
+    var isCancelled: Bool { cancelled.load(ordering: .relaxed) || stop?.isStopped == true }
 
     /// Reports the fraction of the whole operation, never going back.
     func report(_ fraction: Double) {
@@ -41,4 +44,14 @@ final class CADCallbacks: Sendable {
                 }))
         }
     }
+}
+
+/// Stops a preview's meshing from any thread, keeping what's meshed (DESIGN.md §6).
+public final class CADStop: Sendable {
+    private let flag = Atomic<Bool>(false)
+
+    public init() {}
+
+    public func stop() { flag.store(true, ordering: .relaxed) }
+    public var isStopped: Bool { flag.load(ordering: .relaxed) }
 }

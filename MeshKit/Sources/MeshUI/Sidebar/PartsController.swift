@@ -18,6 +18,45 @@ final class PartsController {
     private(set) var catalog = PartCatalog(parts: [], assemblies: [])
     /// Rises with each new file (the list opens its top assembly again).
     private(set) var generation = 0
+    /// Whether the parts' surface areas have arrived (until then the catalog has their diagonals).
+    private(set) var hasAreas = false
+
+    /// What a STEP file says about its parts (part numbers, layers, materials), when it was read.
+    private(set) var extras: CADExtras?
+
+    /// Nastran files: each part's property and material (DESIGN.md §5.15).
+    private(set) var nastranParts: [NastranPartInfo]?
+
+    /// A part's file data for its tip: part number, material, layer, description (Nastran: property,
+    /// thickness, material and its E, ν, ρ); nil if none.
+    func details(of id: Int) -> String? {
+        if let nastranParts, nastranParts.indices.contains(id) { return Self.details(nastranParts[id]) }
+        guard let extras, extras.parts.indices.contains(id) else { return nil }
+        let info = extras.parts[id]
+        var lines: [String] = []
+        if !info.partNumber.isEmpty { lines.append(String(localized: "Part number: \(info.partNumber)")) }
+        if let material = extras.material(ofPart: id) { lines.append(String(localized: "Material: \(material.name)")) }
+        if !info.layer.isEmpty { lines.append(String(localized: "Layer: \(info.layer)")) }
+        if !info.description.isEmpty { lines.append(info.description) }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    /// "PSHELL 2 · 412 elements", "Thickness: 0.04", "Material: MAT1 1 (Al 7075)", "E 1.03e+07 · ν 0.31 · ρ 0.101"
+    /// (the file's own numbers: Nastran has no units).
+    static func details(_ info: NastranPartInfo) -> String {
+        let number = { (value: Double) in value.formatted(.number.precision(.significantDigits(1...4))) }
+        var lines = [info.propertyID.map { "\(info.propertyCard) \($0)" } ?? info.propertyCard]
+        lines[0] += " · " + String(localized: "^[\(info.elementCount) element](inflect: true)")
+        if let thickness = info.thickness { lines.append(String(localized: "Thickness: \(number(thickness))")) }
+        if let material = info.material {
+            let name = material.name.map { " (\($0))" } ?? ""
+            lines.append(String(localized: "Material: \(material.card) \(material.id)\(name)"))
+            let values = [("E", material.youngsModulus), ("ν", material.poissonRatio), ("ρ", material.density)]
+                .compactMap { symbol, value in value.map { "\(symbol) \(number($0))" } }
+            if !values.isEmpty { lines.append(values.joined(separator: " · ")) }
+        }
+        return lines.joined(separator: "\n")
+    }
 
     /// Colors the user chose, by part (sRGB); the others keep their own.
     private(set) var colorOverrides: [Int: SIMD3<Float>] = [:]
@@ -41,11 +80,16 @@ final class PartsController {
 
     /// A new file: everything visible but what the file hides (DXF layers off or frozen),
     /// nothing selected, nothing to undo.
-    func load(_ parts: [MeshPart], assemblies: [PartAssembly] = []) {
+    func load(_ parts: [MeshPart], assemblies: [PartAssembly] = [], extras: CADExtras? = nil,
+              nastran: [NastranPartInfo]? = nil) {
+        nastranParts = nastran
         let signposter = Diagnostics.interaction
         let state = signposter.beginInterval("Parts catalog")
         self.parts = parts
         catalog = PartCatalog(parts: parts, assemblies: assemblies)
+        self.extras = extras
+        if let extras { catalog.setExtras(extras) }
+        hasAreas = false
         generation += 1
         hidden = Set(parts.filter(\.startsHidden).map(\.id))
         selection = []
@@ -53,6 +97,18 @@ final class PartsController {
         colorOverrides = [:]
         signposter.endInterval("Parts catalog", state)
     }
+
+    /// Surface areas arrive after the file opens (computed in the background).
+    func setAreas(_ areas: [Double]) {
+        catalog.setAreas(areas)
+        hasAreas = true
+    }
+
+    /// The part's surface area, once computed.
+    func area(of id: Int) -> Double? { hasAreas ? catalog.size(ofPart: id) : nil }
+
+    /// The part's volume, once computed; nil for an open part.
+    func volume(of id: Int) -> Double? { catalog.volume(ofPart: id) }
 
     /// Volumes arrive after the file opens (computed in the background).
     func setVolumes(_ volumes: [Double?]) {
@@ -74,7 +130,6 @@ final class PartsController {
 
     var allIDs: Set<Int> { Set(parts.indices) }
     var visibleIDs: Set<Int> { allIDs.subtracting(hidden) }
-    func isVisible(_ id: Int) -> Bool { !hidden.contains(id) }
 
     /// What a context menu on `id` acts on: the selection if `id` is in it, else `id` alone.
     func targets(forClicked id: Int) -> Set<Int> {
@@ -107,10 +162,6 @@ final class PartsController {
 
     // MARK: - Visibility
 
-    func setVisible(_ ids: Set<Int>, _ visible: Bool) {
-        visible ? show(ids) : hide(ids)
-    }
-
     /// Hides parts; hidden parts leave the selection.
     func hide(_ ids: Set<Int>) {
         apply(hidden: hidden.union(ids), selection: selection.subtracting(ids), hiddenFaces: hiddenFaces,
@@ -127,6 +178,15 @@ final class PartsController {
         guard !ids.isEmpty else { return }
         apply(hidden: allIDs.subtracting(ids), selection: selection.intersection(ids), hiddenFaces: hiddenFaces,
               action: name(String(localized: "Isolate"), ids))
+    }
+
+    /// A contour tab's hidden parts, shown without an Undo step (choosing a tab isn't one).
+    func showTabHidden(_ ids: Set<Int>) {
+        let ids = ids.intersection(allIDs)
+        guard ids != hidden else { return }
+        hidden = ids
+        selection.subtract(ids)
+        onStateChange?(state, String(localized: "Show Tab"))
     }
 
     /// Shows every part and every hidden face.
@@ -148,9 +208,16 @@ final class PartsController {
 
     /// Hides one face of one part (the face under the pointer); the part's other copies keep it.
     func hideFace(_ face: Int, ofPart part: Int) {
+        hideFaces([part: [face]])
+    }
+
+    /// Hides several faces at once, one Undo step.
+    func hideFaces(_ new: [Int: Set<Int>]) {
         var faces = hiddenFaces
-        faces[part, default: []].insert(face)
-        apply(hidden: hidden, selection: selection, hiddenFaces: faces, action: String(localized: "Hide Face"))
+        for (part, ids) in new { faces[part, default: []].formUnion(ids) }
+        let count = new.values.reduce(0) { $0 + $1.count }
+        apply(hidden: hidden, selection: selection, hiddenFaces: faces,
+              action: count == 1 ? String(localized: "Hide Face") : String(localized: "Hide \(count) Faces"))
     }
 
     func showHiddenFaces() {
@@ -159,8 +226,19 @@ final class PartsController {
 
     // MARK: - Colors
 
+    /// A part made of lines only (a 2D mesh's boundary), not a surface.
+    func isLineBoundary(_ id: Int) -> Bool { parts[id].triangleCount == 0 && parts[id].lineCount > 0 }
+
+    /// The file's colors (STEP, DXF layers), or the palette's ("Random Colors" in the list's menu).
+    var usesFileColors = true
+
+    /// A part's own color: the file's, or the palette's.
+    func ownColor(of id: Int) -> SIMD3<Float> {
+        usesFileColors ? parts[id].color : PartPalette.color(parts[id].colorIndex)
+    }
+
     /// A part's color: the one chosen for it, else its own.
-    func color(of id: Int) -> SIMD3<Float> { colorOverrides[id] ?? parts[id].color }
+    func color(of id: Int) -> SIMD3<Float> { colorOverrides[id] ?? ownColor(of: id) }
 
     /// Colors parts (nil: their own again), in one Undo step.
     func setColor(_ color: SIMD3<Float>?, for ids: Set<Int>) {
@@ -187,7 +265,7 @@ final class PartsController {
     private func overrides(setting color: SIMD3<Float>?, for ids: Set<Int>) -> [Int: SIMD3<Float>] {
         var new = colorOverrides
         for id in ids where parts.indices.contains(id) {
-            if let color, color != parts[id].color { new[id] = color } else { new[id] = nil }
+            if let color, color != ownColor(of: id) { new[id] = color } else { new[id] = nil }
         }
         return new
     }

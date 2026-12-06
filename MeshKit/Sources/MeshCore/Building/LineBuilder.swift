@@ -33,7 +33,7 @@ package enum LineBuilder {
     ///   - parts: the model's parts in order; every surface part must appear once.
     package static func build(surface: MeshModel?, segments: SharedArray<Double>, parts specs: [LinePartSpec],
                               volumeInfo: VolumeMeshInfo? = nil, details: FileDetails? = nil,
-                              isDrawing: Bool = false) throws -> MeshModel {
+                              isDrawing: Bool = false, thin: Range<Int> = 0..<0, points: Range<Int> = 0..<0) throws -> MeshModel {
         let segmentCount = segments.count / 6
         guard segmentCount > 0 || surface != nil else { throw MeshReadError.noTriangles }
         let nodeBase = surface?.nodeCount ?? 0
@@ -122,7 +122,7 @@ package enum LineBuilder {
             }
         }
         let lines = segmentCount > 0
-            ? ModelLines(nodes: nodes, parts: segmentParts, partRanges: specs.map(\.lines))
+            ? ModelLines(nodes: nodes, parts: segmentParts, partRanges: specs.map(\.lines), thin: thin, points: points)
             : nil
         return MeshModel(
             origin: origin, bounds: bounds, positions: positions,

@@ -255,6 +255,17 @@ static float2 cornerPush(MVHelperLabel label, AxisEdge edge, float2 at, float2 c
     return edge.outward * push;
 }
 
+/// Where an axis's name goes: beyond the widest tick label, in the middle of the axis.
+static float2 nameCenter(uint axis, float2 size, AxisEdge edge, constant MVHelperModel &model,
+                         constant MVHelperFrame &frame) {
+    float ppp = frame.pixelsPerPoint, gap = 3 * ppp, tick = 5 * ppp;
+    float2 outward = edge.outward;
+    float widest = model.labelWidth[axis] * ppp, height = model.labelWidth.w * ppp;
+    float2 anchor = (edge.a + edge.b) * 0.5
+        + outward * (tick + 2 * gap + widest * abs(outward.x) + height * abs(outward.y) + gap);
+    return anchor + outward * (0.5 * size.x * abs(outward.x) + 0.5 * size.y * abs(outward.y));
+}
+
 /// Tick values beside their tick (every second, fourth… one when they'd overlap), axis names
 /// beyond them, and the axis indicator's letters at its tips. Sized in points: readable at any zoom.
 vertex HelperFragment helper_label_vertex(uint vertexID [[vertex_id]], uint instance [[instance_id]],
@@ -299,19 +310,31 @@ vertex HelperFragment helper_label_vertex(uint vertexID [[vertex_id]], uint inst
                 out.position = hiddenVertex();
                 return out;
             }
+            // Hidden once the tick leaves the window: never held at the border.
+            if (!MVHelperAnchorVisible(s.xy, frame.visible)) {
+                out.position = hiddenVertex();
+                return out;
+            }
             float2 anchor = s.xy + outward * (tick + gap);
             center = anchor + outward * (0.5 * size.x * abs(outward.x) + 0.5 * size.y * abs(outward.y));
             center += cornerPush(label, edge, s.xy, center, size, model, frame);
         } else {
-            float widest = model.labelWidth[label.axis] * ppp, height = model.labelWidth.w * ppp;
-            float2 anchor = (edge.a + edge.b) * 0.5
-                + outward * (tick + 2 * gap + widest * abs(outward.x) + height * abs(outward.y) + gap);
-            center = anchor + outward * (0.5 * size.x * abs(outward.x) + 0.5 * size.y * abs(outward.y));
+            if (!MVHelperAnchorVisible((edge.a + edge.b) * 0.5, frame.visible)) {
+                out.position = hiddenVertex();
+                return out;
+            }
+            center = nameCenter(label.axis, size, edge, model, frame);
+            // Hidden when a lower axis's name (shown) would overlap it.
+            for (uint other = 0; other < label.axis; other++) {
+                if ((model.axes.x & (1u << other)) == 0) continue;
+                AxisEdge o = axisEdge(other, model, frame);
+                if (o.opacity <= 0 || !MVHelperAnchorVisible((o.a + o.b) * 0.5, frame.visible)) continue;
+                if (MVHelperLabelsOverlap(center, size, nameCenter(other, size, o, model, frame), size, gap)) {
+                    out.position = hiddenVertex();
+                    return out;
+                }
+            }
         }
-        // An edge at or past the view's border keeps its labels inside, pushed back along `outward`.
-        float2 low = frame.visible.xy + size * 0.5 + 2 * ppp, high = frame.visible.zw - size * 0.5 - 2 * ppp;
-        if (abs(outward.x) > 0.5 && low.x < high.x) center.x = clamp(center.x, low.x, high.x);
-        if (abs(outward.y) > 0.5 && low.y < high.y) center.y = clamp(center.y, low.y, high.y);
     }
     // Whole pixels: crisp text.
     center = floor(center - size * 0.5 + 0.5) + size * 0.5;

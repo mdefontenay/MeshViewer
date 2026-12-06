@@ -19,11 +19,15 @@ public final class MeshAppDelegate: NSObject, NSApplicationDelegate {
         Self.quit()
     }
 
-    /// Ends every attached sheet (only error sheets exist, they hold nothing), then quits.
+    /// Asks first in a window whose edits aren't exported (its "Close" calls this again); then
+    /// ends every attached sheet (error sheets, the Export sheet), then quits.
     static func quit() {
+        if windowAskingBeforeQuit() != nil { return }
         for window in NSApp.windows {
             if let sheet = window.attachedSheet {
                 window.endSheet(sheet)
+                // A sheet driven by state (Choose Files) comes straight back: its window goes.
+                window.close()
             }
         }
         NSApp.terminate(nil)

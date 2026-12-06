@@ -40,10 +40,19 @@ public enum PartNames {
     /// their temper ("6061T6", "7075T651", "5052H32").
     public static func hasMcMasterNumber(_ name: String) -> Bool {
         var name = name
-        return name.withUTF8 { hasMcMasterNumber($0) }
+        return name.withUTF8 { mcMasterRange($0) != nil }
     }
 
-    private static func hasMcMasterNumber(_ b: UnsafeBufferPointer<UInt8>) -> Bool {
+    /// The McMaster-Carr part number in the name ("91251A540" in "Screw_91251A540_2"), if any.
+    public static func mcMasterNumber(in name: String) -> String? {
+        var name = name
+        return name.withUTF8 { bytes in
+            mcMasterRange(bytes).map { String(decoding: bytes[$0], as: UTF8.self) }
+        }
+    }
+
+    /// Where the first part number lies in the name's bytes.
+    private static func mcMasterRange(_ b: UnsafeBufferPointer<UInt8>) -> Range<Int>? {
         var i = 0
         while i < b.count {
             guard isDigit(b[i]), i == 0 || !isAlphanumeric(b[i - 1]) else { i += 1; continue }
@@ -57,12 +66,12 @@ public enum PartNames {
                 let suffix = k - j - 1
                 if (1...4).contains(suffix), k == b.count || !isAlphanumeric(b[k]),
                    !isAlloy(b, digits: i..<j, temper: letter) {
-                    return true
+                    return i..<k
                 }
             }
             i = j
         }
-        return false
+        return nil
     }
 
     /// Wrought aluminum alloys, which are written with their temper ("6061T6", "5052H32").
@@ -104,10 +113,6 @@ public enum PartNames {
     }
 
     /// Finder's order for folded names: numbers inside names by value ("Rib 2" before "Rib 10").
-    public static func precedes(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-        compare(a, b) < 0
-    }
-
     public static func compare(_ a: [UInt8], _ b: [UInt8]) -> Int {
         var i = 0, j = 0
         while i < a.count, j < b.count {

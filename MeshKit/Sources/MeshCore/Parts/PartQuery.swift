@@ -1,7 +1,7 @@
 import Foundation
 
-/// Size and volume limits on the parts list. Size is the bounding box's diagonal; both are in
-/// the model's units. A part without a volume fails any volume limit.
+/// Surface area and volume limits on the parts list (named `size` here: the area of the part's faces,
+/// in the model's units squared; the volume in its units cubed). A part without a volume fails any volume limit.
 public struct PartLimits: Sendable, Equatable {
     public var sizeAbove: Double?
     public var sizeBelow: Double?
@@ -43,7 +43,7 @@ public struct PartLimits: Sendable, Equatable {
 }
 
 /// What the search field asks for: words to find in part names, and limits typed as
-/// "size > 20" or "volume < 1000" (also ≥, ≤, >=, <=; "size>20" works too).
+/// "area > 20" ("size" works too) or "volume < 1000" (also ≥, ≤, >=, <=; "size>20" works too).
 public struct PartQuery: Sendable, Equatable {
     /// The text to find, folded (`PartNames.folded`); empty finds every part.
     public let text: [UInt8]
@@ -56,11 +56,11 @@ public struct PartQuery: Sendable, Equatable {
 
     public init(parsing input: String) {
         var limits = PartLimits()
-        let pattern = /(?i)\b(size|volume)\s*(>=|<=|≥|≤|>|<)\s*([0-9]*[.,]?[0-9]+(?:e[-+]?[0-9]+)?)/
+        let pattern = /(?i)\b(area|size|volume)\s*(>=|<=|≥|≤|>|<)\s*([0-9]*[.,]?[0-9]+(?:e[-+]?[0-9]+)?)/
         var rest = input
         for match in input.matches(of: pattern).reversed() {
             let value = Double(match.3.replacingOccurrences(of: ",", with: ".")) ?? 0
-            let isSize = match.1.lowercased() == "size"
+            let isSize = match.1.lowercased() != "volume"
             let above = [">", ">=", "≥"].contains(String(match.2))
             switch (isSize, above) {
             case (true, true): limits.sizeAbove = max(limits.sizeAbove ?? value, value)

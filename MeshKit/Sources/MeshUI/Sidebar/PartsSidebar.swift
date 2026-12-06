@@ -7,21 +7,15 @@ import SwiftUI
 /// selects the parts in 3D, and the other way around.
 struct PartsSidebar: View {
     let model: WindowModel
-    let triangleCount: Int?
-    /// Faces as the file stores them (a quad is one face): shown instead of the triangles when
-    /// the file has faces that aren't triangles.
-    var faceCount: Int?
-    /// Volume meshes: what the file holds; shown instead of the triangle total.
-    var volumeInfo: VolumeMeshInfo?
-    var lineCount = 0
-    /// Units and items not drawn (DXF), added to the line.
-    var details: FileDetails?
+    /// The file type and its one major number ("STEP · 42 parts"); the rest is in the Info
+    /// popover (§8.16).
+    var shortLine: String?
 
     private var parts: PartsController { model.parts }
 
     var body: some View {
         VStack(spacing: 0) {
-            PartsSearchBar(list: model.partsList)
+            PartsSearchBar(list: model.partsList, hasMaterials: parts.catalog.hasMaterialParts)
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
                 .padding(.bottom, 6)
@@ -43,52 +37,36 @@ struct PartsSidebar: View {
 
             PartsOutline(model: model)
 
-            if let triangleCount {
-                Group {
-                    if let volumeInfo, volumeInfo.cellCount == 0 {
-                        Text("\(volumeInfo.formatName) mesh · ^[\(volumeInfo.nodeCount) node](inflect: true) · ^[\(volumeInfo.boundaryFaceCount) boundary face](inflect: true)\(stepsText)")
-                    } else if let volumeInfo {
-                        Text("\(volumeInfo.formatName) mesh · ^[\(volumeInfo.nodeCount) node](inflect: true) · ^[\(volumeInfo.cellCount) cell](inflect: true) · ^[\(volumeInfo.boundaryFaceCount) boundary face](inflect: true)\(stepsText)")
-                    } else if let faceCount, faceCount != triangleCount, lineCount > 0 {
-                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(faceCount) face](inflect: true), ^[\(lineCount) line](inflect: true)\(detailsText)")
-                    } else if let faceCount, faceCount != triangleCount {
-                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(faceCount) face](inflect: true)\(detailsText)")
-                    } else if lineCount > 0 {
-                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(triangleCount) triangle](inflect: true), ^[\(lineCount) line](inflect: true)\(detailsText)")
-                    } else {
-                        Text("^[\(parts.parts.count) part](inflect: true), ^[\(triangleCount) triangle](inflect: true)\(detailsText)")
-                    }
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 8)
+            if model.deformation.isActive {
+                Divider().padding(.horizontal, 12)
+                DeformationSidebarControls(deformation: model.deformation)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, UIStandards.Spacing.group)
+            }
+
+            if let shortLine {
+                Text(verbatim: shortLine)
+                    .secondaryLabelStyle()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 8)
             }
         }
-    }
-
-    /// " · 12 time steps (first shown)" for files with several, or nothing.
-    private var stepsText: String {
-        guard let steps = volumeInfo?.timeStepCount, steps > 1 else { return "" }
-        return " · " + String(localized: "\(steps) time steps (first shown)")
-    }
-
-    /// " · Units: millimeters · 13 items skipped (SPLINE 12, TEXT 1)", or nothing.
-    private var detailsText: String {
-        guard let summary = details?.summary, !summary.isEmpty else { return "" }
-        return " · " + summary
     }
 }
 
 /// The search field, the options button next to it, and the limits in effect under them (so a
-/// filter isn't forgotten). Typing "size > 20" or "volume < 1000" in the field limits too.
+/// filter isn't forgotten). Typing "area > 20" or "volume < 1000" in the field limits too.
 private struct PartsSearchBar: View {
     @Bindable var list: PartsListModel
+    /// Some part has a material in the file (STEP): the Material choice has something to show.
+    let hasMaterials: Bool
     @State private var showsLimits = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: UIStandards.Spacing.list) {
             HStack(spacing: 4) {
                 SearchField(text: $list.searchText, prompt: String(localized: "Search"))
                 optionsMenu
@@ -104,7 +82,7 @@ private struct PartsSearchBar: View {
             Menu("Sort By") {
                 Picker("Sort By", selection: $list.options.sortKey) {
                     Text("Name").tag(PartListOptions.SortKey.name)
-                    Text("Size").tag(PartListOptions.SortKey.size)
+                    Text("Surface Area").tag(PartListOptions.SortKey.size)
                     Text("Volume").tag(PartListOptions.SortKey.volume)
                 }
                 .pickerStyle(.inline)
@@ -112,13 +90,26 @@ private struct PartsSearchBar: View {
                 Divider()
                 Toggle("Reverse Order", isOn: $list.options.reversed)
             }
-            Button("Size and Volume Limits…") { showsLimits = true }
+            Button("Surface Area and Volume Limits…") { showsLimits = true }
             if !list.options.limits.isEmpty {
                 Button("Clear Limits") { list.options.limits = PartLimits() }
             }
             Divider()
+            Picker("Colors", selection: $list.usesFileColors) {
+                Text("File Colors").tag(true)
+                Text("Random Colors").tag(false)
+            }
+            .pickerStyle(.menu)
+            Divider()
             Toggle("Group by Name", isOn: $list.groupsByName)
-            Toggle("Isolate McMaster Parts", isOn: $list.isolatesMcMaster)
+            // One choice: McMaster parts or parts with a material, never both.
+            Picker("Isolate", selection: $list.isolation) {
+                Text("Nothing").tag(PartListOptions.Isolation.none)
+                Text("McMaster Parts").tag(PartListOptions.Isolation.mcMaster)
+                Text("Parts with a Material").tag(PartListOptions.Isolation.material)
+                    .disabled(!hasMaterials && list.isolation != .material)
+            }
+            .pickerStyle(.menu)
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
                 .foregroundStyle(list.options.limits.isEmpty ? Color.secondary : Color.accentColor)
@@ -141,15 +132,15 @@ private struct LimitChips: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            chip(\.sizeAbove) { Text("Size > \($0, format: Self.format)") }
-            chip(\.sizeBelow) { Text("Size < \($0, format: Self.format)") }
+            chip(\.sizeAbove) { Text("Surface Area > \($0, format: Self.format)") }
+            chip(\.sizeBelow) { Text("Surface Area < \($0, format: Self.format)") }
             chip(\.volumeAbove) { Text("Volume > \($0, format: Self.format)") }
             chip(\.volumeBelow) { Text("Volume < \($0, format: Self.format)") }
         }
         .font(.caption)
     }
 
-    static let format = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...6))
+    static var format: LimitedNumber { .significant(6) }
 
     @ViewBuilder
     private func chip(_ path: WritableKeyPath<PartLimits, Double?>, title: (Double) -> Text) -> some View {
@@ -159,7 +150,7 @@ private struct LimitChips: View {
                 Button("Remove", systemImage: "xmark.circle.fill") { limits[keyPath: path] = nil }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(UIStandards.Colors.secondary)
             }
             .padding(.leading, 6)
             .padding(.trailing, 3)
@@ -169,32 +160,31 @@ private struct LimitChips: View {
     }
 }
 
-/// Larger than / smaller than, for the size (bounding-box diagonal) and the volume, in the
-/// model's units. An empty field is no limit.
+/// Larger than / smaller than, for the surface area and the volume, in the
+/// model's units (squared, cubed). An empty field is no limit.
 private struct LimitsEditor: View {
     @Binding var limits: PartLimits
 
     var body: some View {
         Form {
-            Section("Size") {
-                TextField("Larger than", value: $limits.sizeAbove, format: .number, prompt: Text("Any"))
-                TextField("Smaller than", value: $limits.sizeBelow, format: .number, prompt: Text("Any"))
+            Section("Surface Area") {
+                TextField("Larger than", value: $limits.sizeAbove, format: LimitedNumber.significant(6, keeping: limits.sizeAbove), prompt: Text("Any"))
+                TextField("Smaller than", value: $limits.sizeBelow, format: LimitedNumber.significant(6, keeping: limits.sizeBelow), prompt: Text("Any"))
             }
             Section("Volume") {
-                TextField("Larger than", value: $limits.volumeAbove, format: .number, prompt: Text("Any"))
-                TextField("Smaller than", value: $limits.volumeBelow, format: .number, prompt: Text("Any"))
+                TextField("Larger than", value: $limits.volumeAbove, format: LimitedNumber.significant(6, keeping: limits.volumeAbove), prompt: Text("Any"))
+                TextField("Smaller than", value: $limits.volumeBelow, format: LimitedNumber.significant(6, keeping: limits.volumeBelow), prompt: Text("Any"))
             }
             Section {
-                Text("Size is the bounding box’s diagonal, in the model’s units. Parts without a volume are hidden by volume limits.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Surface Area is the total area of the part’s faces, in the model’s units squared; Volume is in its units cubed. Parts without a volume are hidden by volume limits.")
+                    .settingsFootnote()
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Clear Limits") { limits = PartLimits() }
                     .disabled(limits.isEmpty)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 280)
+        .frame(width: UIStandards.Popover.narrowWidth)
     }
 }
 

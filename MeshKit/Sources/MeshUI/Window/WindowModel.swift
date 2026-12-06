@@ -14,32 +14,56 @@ final class WindowModel {
     let selection = SelectionController()
     let section = SectionController()
     let measure = MeasureController()
+    let material = PartMaterialController()
     let quality = QualityController()
+    let contour = ContourController()
+    /// Where the user dragged the color bar, the player and the axis indicator to.
+    let placement = OverlayPlacement()
+    /// A moving case's mesh (§5.13).
+    let motion = MotionController()
+    /// A deforming case's deformations and their player (§5.17).
+    let deformation = DeformationController()
     let edit = EditController()
+    let export = ExportController()
+    /// Screenshots ▸ Image and Video (§8.14).
+    let capture = CaptureController()
     let partsList = PartsListModel()
     var showsSidebar = true
+    /// The Info popover (toolbar ⓘ, View ▸ Show Info, ⌘I; §8.16).
+    var showsInfo = false
+    /// From the start of the read to the window's model in place (the Info popover's "Opened in").
+    var openDuration: Duration?
+    /// The "Measure…" button was used: clicks on the 3D view pick points while the Measure panel shows.
+    var measureArmed = false {
+        didSet { if measureArmed != oldValue { updatePickingTools() } }
+    }
     var showsInspector = true {
-        didSet { updateMeasuring() }
+        didSet { updatePickingTools() }
     }
     /// The inspector's section and, per section, its tab: remembered for the file's window.
     var inspectorSection = InspectorSection.display {
-        didSet { updateMeasuring() }
+        didSet { updatePickingTools(); contour.saveCameras() }
     }
     private var inspectorTabs: [InspectorSection: InspectorTab] = [:] {
-        didSet { updateMeasuring() }
+        didSet { updatePickingTools(); contour.saveCameras() }
     }
+    /// Probes chosen while it's gray (Original, a plot tab) shows Measure, and Probes again on a contour tab.
     var inspectorTab: InspectorTab {
-        get { inspectorTabs[inspectorSection] ?? inspectorSection.tabs[0] }
+        get {
+            let tab = inspectorTabs[inspectorSection] ?? inspectorSection.tabs[0]
+            return tab == .probes && !probesAvailable ? .measure : tab
+        }
         set { inspectorTabs[inspectorSection] = newValue }
     }
-    /// A CAD drawing has nothing to analyze.
+    /// A CAD drawing has only Measure (nothing to display or analyze).
     var availableInspectorSections: [InspectorSection] {
-        InspectorSection.allCases.filter { !(isDrawing && $0 == .analyze) }
+        isDrawing ? [.measure] : InspectorSection.allCases
     }
 
-    /// Opens the inspector on a section (the toolbar icons and the View menu).
+    /// Opens the inspector on a section (the toolbar icons and the View menu). A plot tab keeps it
+    /// on Analyze.
     func showInspector(_ section: InspectorSection) {
-        guard availableInspectorSections.contains(section) else { return }
+        guard availableInspectorSections.contains(section), isEnabled(section) else { return }
         inspectorSection = section
         showsInspector = true
     }
@@ -49,27 +73,67 @@ final class WindowModel {
     private(set) var isDrawing = false
     var hasSidebar: Bool { !isDrawing }
 
-    /// The document's Undo manager (from the window's environment).
+    /// The window's own Undo history. Not the document's: steps registered there make the system
+    /// count the read-only file as changed ("Edited", "could not be autosaved" on Quit).
+    @ObservationIgnored let ownUndoManager = UndoManager()
+    /// What Edit ▸ Undo and Redo show; refreshed after every step, Undo and Redo.
+    private(set) var undoTitle: String?
+    private(set) var redoTitle: String?
+    @ObservationIgnored private var undoObservers: [NSObjectProtocol] = []
+
+    func undo() { ownUndoManager.undo(); refreshUndoTitles() }
+    func redo() { ownUndoManager.redo(); refreshUndoTitles() }
+
+    private func refreshUndoTitles() {
+        undoTitle = ownUndoManager.canUndo ? ownUndoManager.undoActionName : nil
+        redoTitle = ownUndoManager.canRedo ? ownUndoManager.redoActionName : nil
+    }
+
+    /// Starts following the Undo history (once, from the window).
+    func startUndoTracking() {
+        guard undoObservers.isEmpty else { return }
+        undoObservers = [Notification.Name.NSUndoManagerDidCloseUndoGroup,
+                         .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange,
+                         .NSUndoManagerCheckpoint].map { name in
+            NotificationCenter.default.addObserver(
+                forName: name, object: ownUndoManager, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshUndoTitles() }
+            }
+        }
+        undoManager = ownUndoManager
+    }
+
+    /// The Undo manager the tools register in (the window's own).
     @ObservationIgnored var undoManager: UndoManager? {
         didSet {
             parts.undoManager = undoManager
             selection.undoManager = undoManager
             section.undoManager = undoManager
+            contour.undoManager = undoManager
             edit.undoManager = undoManager
+            motion.undoManager = undoManager
+            deformation.undoManager = undoManager
             viewport.history.undoManager = undoManager
         }
     }
 
+    /// The plane of a flat (2D) file, once found: the side its 2D view looks from. Nil for a 3D file.
+    var flatNormal: SIMD3<Double>?
+    /// Settings ▸ File ▸ Show 2D file in 3D: a flat file seen as a 3D model (remembered per file).
+    var showsFlatIn3D = false
     @ObservationIgnored private weak var loadedMesh: GPUMesh?
     @ObservationIgnored private var featureEdgeTask: Task<Void, Never>?
-    @ObservationIgnored private var planeTask: Task<Void, Never>?
+    @ObservationIgnored var planeTask: Task<Void, Never>?
     @ObservationIgnored private var volumeTask: Task<Void, Never>?
-    /// Hovering: one pick at a time; the latest pointer position waits for it.
-    @ObservationIgnored var isHoverPicking = false
-    @ObservationIgnored var pendingHover: CGPoint??
-    /// Dragging a Measure point: one pick at a time, the latest position next.
-    @ObservationIgnored var isDragPicking = false
-    @ObservationIgnored var pendingDrag: CGPoint?
+    @ObservationIgnored private var areaTask: Task<Void, Never>?
+    @ObservationIgnored var motionTask: Task<Void, Never>?
+    /// Whether the case's mesh moves, once found in the background (DESIGN.md §5.12); nil: not a
+    /// moving case (or not known yet).
+    private(set) var caseMotion: CaseMotion?
+    /// Hovering (nil: the pointer left) and dragging a Measure point: one pick at a time.
+    @ObservationIgnored let hoverPicks = PickThrottle<CGPoint?>()
+    @ObservationIgnored let dragPicks = PickThrottle<CGPoint>()
     /// The window's STEP file, for exact face areas.
     @ObservationIgnored private var cadFile: CADFile?
     /// The sidebar's rename in place, set by the parts list.
@@ -84,13 +148,81 @@ final class WindowModel {
                                              hiddenFaces: state.hiddenFaces)
             // Parts selected (sidebar, Select All, Undo): the tool goes back to Part mode.
             if !state.selection.isEmpty { selection.leaveForParts() }
+            contour.displayChanged() // a contour tab keeps its hidden parts
+            contour.setHiddenParts(state.hidden) // automatic ranges follow the parts shown
         }
         parts.onUndoStep = { [weak self] in self?.viewport.history.reset() }
         parts.onColorChange = { [weak self] colors in self?.viewport.renderer?.setPartColors(colors) }
+        parts.usesFileColors = partsList.usesFileColors
+        viewport.renderer?.setPartColors([:], usesFileColors: partsList.usesFileColors) // no mesh yet: the choice only
+        partsList.onColorsChange = { [weak self] fileColors in self?.setUsesFileColors(fileColors) }
         selection.onUndoStep = { [weak self] in self?.viewport.history.reset() }
         section.renderer = viewport.renderer
         section.onUndoStep = { [weak self] in self?.viewport.history.reset() }
         quality.renderer = viewport.renderer
+        contour.renderer = viewport.renderer
+        motion.renderer = { [weak self] in self?.contour.renderer }
+        contour.motion = motion
+        motion.onUndoStep = { [weak self] in self?.viewport.history.reset() }
+        motion.onGeometryChange = { [weak self] in
+            self?.quality.geometryChanged()
+            self?.measure.geometryChanged()
+            self?.contour.geometryChanged()
+        }
+        motion.onStepRead = { [weak self] in self?.contour.stepRead() }
+        deformation.renderer = { [weak self] in self?.contour.renderer }
+        deformation.contour = contour
+        deformation.onUndoStep = { [weak self] in self?.viewport.history.reset() }
+        deformation.onGeometryChange = { [weak self] in
+            self?.quality.geometryChanged()
+            self?.measure.geometryChanged()
+            self?.contour.geometryChanged()
+        }
+        quality.onVolumeCells = { [weak self] in
+            self?.motion.volumeCellsLoaded()
+            self?.deformation.volumeCellsLoaded()
+        }
+        viewport.renderer?.onSectionCells = { [weak self] in
+            self?.motion.volumeCellsLoaded()
+            self?.deformation.volumeCellsLoaded()
+        }
+        contour.onUndoStep = { [weak self] in self?.viewport.history.reset() }
+        connectFlows()
+        contour.captureDisplay = { [weak self] in
+            guard let self else { return TabDisplay(faces: true, meshEdges: false, featureEdges: false, hidden: []) }
+            return TabDisplay(faces: viewport.showsFaces, meshEdges: viewport.showsMeshEdges,
+                              featureEdges: viewport.showsFeatureEdges, hidden: parts.hidden.sorted())
+        }
+        contour.showDisplay = { [weak self] display, isOriginal in
+            guard let self else { return }
+            viewport.remembersLayers = isOriginal
+            viewport.showLayers(faces: display.faces, meshEdges: display.meshEdges, featureEdges: display.featureEdges)
+            parts.showTabHidden(Set(display.hidden))
+        }
+        viewport.onLayersChange = { [weak self] in self?.contour.displayChanged() }
+        contour.onProbesChange = { [weak self] overlay in self?.viewport.renderer?.setProbeOverlay(overlay) }
+        viewport.onCameraSettled = { [weak self] in self?.contour.saveCameras() }
+        contour.captureCamera = { [weak self] in self?.viewport.renderer?.cameraToRemember }
+        contour.showCamera = { [weak self] camera in
+            guard let self, let renderer = self.viewport.renderer else { return }
+            renderer.restoreCamera(camera) // keeps the window's projection; waits for the first frame if needed
+            self.viewport.history.reset()
+        }
+        contour.capturePlace = { [weak self] in
+            self.map { InspectorPlace(section: $0.inspectorSection.rawValue, tab: $0.inspectorTab.rawValue) }
+        }
+        contour.showPlace = { [weak self] place in
+            guard let self, let section = InspectorSection(rawValue: place.section),
+                  let tab = InspectorTab(stored: place.tab), section.tabs.contains(tab),
+                  availableInspectorSections.contains(section), isEnabled(section) else { return }
+            showInspector(section)
+            inspectorTab = tab
+        }
+        contour.onReveal = { [weak self] in
+            guard let self else { return }
+            showInspector(.analyze)
+            inspectorTab = .postProcessing
+        }
         quality.ensureSection = { [weak self] in
             guard let self, section.isAvailable, !section.isOn else { return }
             section.toggleAll() // turns the sections back on, or adds one
@@ -99,9 +231,16 @@ final class WindowModel {
         edit.onUndoStep = { [weak self] in self?.viewport.history.reset() }
         edit.onChange = { [weak self] old, new in self?.editsChanged(from: old, to: new) }
         edit.partName = { [weak self] id in self?.parts.name(of: id) ?? String(localized: "Part \(id + 1)") }
-        measure.onChange = { [weak self] overlay, aids in self?.viewport.renderer?.setMeasureOverlay(overlay, aids: aids) }
+        measure.onChange = { [weak self] overlay, aids in
+            guard let self else { return }
+            viewport.renderer?.setMeasureOverlay(overlay, aids: aids)
+            if measureArmed, measure.isComplete { measureArmed = false } // done: the cursor goes back to selecting
+        }
+        material.onMarker = { [weak self] marker in self?.measure.setMassMarker(marker) }
+        material.onFocus = { [weak self] part in self?.selection.hover(part.map { .part($0) }) }
         measure.aids = { [weak self] in self?.selection.aids ?? PickAids() }
         measure.onNeed = { [weak self] mode in self?.selection.prepare(for: mode) }
+        contour.onNeed = { [weak self] mode in self?.selection.prepare(for: mode) }
         selection.onChange = { [weak self] in
             guard let self else { return }
             viewport.renderer?.setHighlights(selected: selection.elements, hovered: selection.hovered, aids: selection.aids)
@@ -114,6 +253,8 @@ final class WindowModel {
     func load(_ mesh: GPUMesh?, isRemesh: Bool = false, cadFile: CADFile? = nil, filePath: String? = nil) {
         guard let mesh, mesh !== loadedMesh else { return }
         loadedMesh = mesh
+        isNastran = mesh.model.nastran != nil
+        capture.baseName = CaptureNames.baseName(ofFile: filePath, fallback: String(localized: "Untitled"))
         selection.load(mesh.model)
         if let cadFile { self.cadFile = cadFile } else if !isRemesh { self.cadFile = nil }
         if let file = self.cadFile {
@@ -122,8 +263,12 @@ final class WindowModel {
         } else {
             measure.exactArea = nil
         }
-        if !isRemesh { loadLengthUnit(mesh.model, filePath: filePath) }
+        if !isRemesh {
+            loadLengthUnit(mesh.model, filePath: filePath)
+            asksFileUnit = needsFileUnit(mesh.model)
+        }
         measure.load(mesh.model, keepingPoints: isRemesh)
+        material.load(model: mesh.model, file: self.cadFile)
         // A file meshed again (STEP) keeps its section; a new file starts without one.
         let plane = ViewPlane.axisAligned(mesh.model)
         if !isRemesh { section.load(mesh.model, isFlat: plane != nil, filePath: filePath) }
@@ -137,15 +282,29 @@ final class WindowModel {
         if isRemesh, parts.parts.count == mesh.model.parts.count {
             parts.replaceParts(mesh.model.parts) // names and volumes stay
             if !parts.colorOverrides.isEmpty { viewport.renderer?.setPartColors(parts.colorOverrides) }
+            // A Nastran model's results added, changed or removed (§5.16): its fields and deformations.
+            if mesh.model.nastran != nil {
+                loadSolution(mesh.model, filePath: filePath)
+                computeFeatureEdges(mesh.model)
+            }
             return
         }
-        parts.load(mesh.model.parts, assemblies: mesh.model.assemblies)
-        updateMeasuring() // the first model: Measure can start
+        parts.load(mesh.model.parts, assemblies: mesh.model.assemblies, extras: mesh.model.cad?.extras,
+                   nastran: mesh.model.nastran?.parts)
+        if !partsList.usesFileColors { viewport.renderer?.setPartColors([:], usesFileColors: false) }
+        computeAreas(mesh.model)
+        export.load()
+        updatePickingTools() // the first model: Measure can start
         isDrawing = mesh.model.isDrawing
         viewport.loadHelpers(forFile: filePath,
-                             format: filePath.flatMap { MeshFormat(fileExtension: URL(filePath: $0).pathExtension) })
-        if isDrawing { showsSidebar = false }
+                             format: filePath.flatMap(MeshFormat.init(path:)), isDrawing: isDrawing)
+        viewport.restoreCamera()
+        if isDrawing {
+            showsSidebar = false
+            if !availableInspectorSections.contains(inspectorSection) { inspectorSection = .measure }
+        }
         detectPlane(of: mesh.model)
+        loadSolution(mesh.model, filePath: filePath) // after the display and parts: they're Original's
         undoManager?.removeAllActions()
         // CAD models bring their own: the file's face borders, and exact volumes.
         if let cadFile {
@@ -155,34 +314,96 @@ final class WindowModel {
         }
     }
 
+    /// The model's fields and how its mesh moves or deforms: motion and deformation first (they
+    /// say which step the contours show), then the contours.
+    private func loadSolution(_ model: MeshModel, filePath: String?) {
+        motion.load(model, filePath: filePath)
+        deformation.load(model, filePath: filePath)
+        contour.load(model, filePath: filePath)
+        detectMotion(of: model)
+    }
+
+    /// Settings ▸ File ▸ Reset All Settings: what was remembered for the file is forgotten and the
+    /// window shows it as on a first opening: unit, meshing level, what is drawn, helpers, camera,
+    /// hidden parts and faces, colors, selection, measures, sections, edits. Works without a saved file.
+    func resetFileSettings(of document: MeshDocument) {
+        guard let mesh = loadedMesh else { return }
+        let path = document.filePath
+        if let path { ViewerSettings.resetFile(path) }
+        document.setMeshingLevel(.medium) // the level every file opens at
+        deformation.load(mesh.model, filePath: path) // the first deformation, default Max
+        contour.load(mesh.model, filePath: path) // none: Original, before the display goes back
+        loadLengthUnit(mesh.model, filePath: path)
+        asksFileUnit = needsFileUnit(mesh.model)
+        setShowsFlatIn3D(false) // back to its 2D view, as on a first opening
+        if let path { ViewerSettings.resetFile(path) }
+        let plane = ViewPlane.axisAligned(mesh.model)
+        section.load(mesh.model, isFlat: plane != nil, filePath: path)
+        edit.load(mesh.model, filePath: path, flatAxis: plane.flatMap { n in (0..<3).first { abs(n[$0]) == 1 } })
+        parts.showAll()
+        if !parts.colorOverrides.isEmpty { parts.setColor(nil, for: parts.allIDs) }
+        parts.deselectAll()
+        selection.clear()
+        measure.clear()
+        viewport.resetToFirstOpening(forFile: path,
+                                     format: path.flatMap(MeshFormat.init(path:)))
+        undoManager?.removeAllActions()
+    }
+
     // MARK: Unit (DESIGN.md §8.8)
 
     /// The unit lengths are shown in, everywhere in the window: display only, the data never change.
     private(set) var lengthDisplay = LengthDisplay()
-    @ObservationIgnored private var unitFilePath: String?
+    @ObservationIgnored private(set) var unitFilePath: String?
+    /// The unit the open file declares or was made in, if any (the pull-down marks it "(File)", or "(Default)" when it is the default too).
+    var fileDeclaredUnit: LengthUnit?
+    /// A Nastran file without a unit yet, or with results never decided: the window asks (`FileUnitSheet`).
+    var asksFileUnit = false
+    /// Why results chosen couldn't be shown (an alert).
+    var resultsFailure: String?
+    /// The model is Nastran bulk data: results can be added (File ▸ Add Results…).
+    private(set) var isNastran = false
 
-    /// A file's unit: the one last chosen for it, else the one it was made in, else Settings' default.
+
+    /// A file's base unit is the default chosen in Settings ▸ File, else its own, else none (numbers
+    /// shown as they are). It's shown in the unit last chosen for it, else the default chosen,
+    /// else the one it was made in, else none.
     private func loadLengthUnit(_ model: MeshModel, filePath: String?) {
         unitFilePath = filePath
-        let chosen = filePath.flatMap(ViewerSettings.lengthUnit(forFile:))
-        let unit = chosen ?? model.madeInUnit ?? viewport.preferences.defaultLengthUnit
-        applyLengthDisplay(LengthDisplay(fileUnit: model.lengthUnit, unit: unit))
+        let base = baseLength(model)
+        // A Nastran file's unit is the one the user gave it (`FileUnitSheet`).
+        fileDeclaredUnit = model.madeInUnit ?? givenFileUnit(model) // a Nastran file's: given when it opened
+        var display = LengthDisplay(fileUnit: base.unit, fileCustom: base.custom)
+        if let custom = filePath.flatMap(ViewerSettings.customLength(forFile:)).flatMap(customLength(named:)) {
+            display.custom = custom
+        } else if let chosen = filePath.flatMap(ViewerSettings.lengthUnit(forFile:)) {
+            display.unit = chosen
+        } else if base.isChosen {
+            display.unit = base.unit
+            display.custom = base.custom
+        } else {
+            display.unit = fileDeclaredUnit
+        }
+        applyLengthDisplay(display)
     }
 
     /// The toolbar's pull-down: remembered for the file.
     func setLengthUnit(_ unit: LengthUnit?) {
-        guard unit != lengthDisplay.unit else { return }
+        guard unit != lengthDisplay.unit || lengthDisplay.custom != nil else { return }
         var display = lengthDisplay
         display.unit = unit
+        display.custom = nil
         applyLengthDisplay(display)
         if let unitFilePath { ViewerSettings.setLengthUnit(unit, forFile: unitFilePath) }
     }
 
-    private func applyLengthDisplay(_ display: LengthDisplay) {
+    func applyLengthDisplay(_ display: LengthDisplay) {
         lengthDisplay = display
+        material.units = MassUnits(display: display)
         measure.display = display
         section.lengthDisplay = display
         quality.lengthDisplay = display
+        contour.lengthDisplay = display
         edit.lengthDisplay = display
         viewport.renderer?.lengthDisplay = display
     }
@@ -196,33 +417,20 @@ final class WindowModel {
         measure.edits = new
         measure.carry(from: old, to: new)
         selection.edits = new
+        contour.edits = new
         if let model = edit.model { section.setBounds(model.bounds(edits: new)) }
-    }
-
-    /// A flat model switches the window to 2D. An axis-aligned plane is known from the bounds at once,
-    /// before the first image; any other plane takes one pass over the nodes, in the background.
-    private func detectPlane(of model: MeshModel) {
-        planeTask?.cancel()
-        if let normal = ViewPlane.axisAligned(model) {
-            viewport.setPlane(normal)
-        } else if model.cad == nil {
-            planeTask = Task { [weak self] in
-                let normal = await Self.plane(of: model)
-                guard let normal, !Task.isCancelled else { return }
-                self?.viewport.setPlane(normal)
-                self?.section.setFlat()
-            }
-        }
-    }
-
-    @concurrent
-    private static func plane(of model: MeshModel) async -> SIMD3<Double>? {
-        Diagnostics.io.withIntervalSignpost("Flat model check") { ViewPlane.detect(model) }
     }
 
     /// Feature edges are computed once per file, in the background, so showing them later is
     /// instant and the window never waits. Part volumes follow: they need to know which parts
     /// are closed, which the edges tell.
+    func clearCaseMotion() { caseMotion = nil }
+
+    func setCaseMotion(_ motion: CaseMotion?) {
+        caseMotion = motion
+        self.motion.setMotion(motion)
+    }
+
     private func computeFeatureEdges(_ model: MeshModel) {
         featureEdgeTask?.cancel()
         featureEdgeTask = Task { [weak self] in
@@ -240,6 +448,21 @@ final class WindowModel {
         }
     }
 
+    /// The parts' surface areas for the list's sort and limits, in the background.
+    private func computeAreas(_ model: MeshModel) {
+        areaTask?.cancel()
+        areaTask = Task { [weak self] in
+            let areas = await Self.areas(of: model)
+            guard !Task.isCancelled else { return }
+            self?.parts.setAreas(areas)
+        }
+    }
+
+    @concurrent
+    private static func areas(of model: MeshModel) async -> [Double] {
+        Diagnostics.io.withIntervalSignpost("Part areas") { GeometryField.partAreas(model) }
+    }
+
     @concurrent
     private static func volumes(of model: MeshModel, closedParts: [Bool]) async -> [Double?] {
         Diagnostics.io.withIntervalSignpost("Part volumes") { PartVolumes.compute(model, closedParts: closedParts) }
@@ -253,6 +476,7 @@ final class WindowModel {
             guard let volumes = try? await file.partVolumes(model), !Task.isCancelled else { return }
             Diagnostics.log.info("Part volumes: \(volumes.count) parts in \(Int((ContinuousClock.now - start) / .milliseconds(1))) ms")
             self?.parts.setVolumes(volumes)
+            self?.contour.setPartVolumes(volumes)
             // Section fill: each solid (it has a volume) its own stencil bit where possible.
             self?.viewport.renderer?.setFillGroups(FillGroups.assign(bounds: model.parts.map(\.bounds),
                                                                      closed: volumes.map { $0 != nil }))
@@ -275,6 +499,7 @@ final class WindowModel {
     isolated deinit {
         featureEdgeTask?.cancel()
         volumeTask?.cancel()
+        areaTask?.cancel()
         planeTask?.cancel()
     }
 
@@ -282,195 +507,6 @@ final class WindowModel {
 
     /// A CAD model (STEP): faces, Meshing Control.
     var isCAD: Bool { loadedMesh?.model.cad != nil }
-
-    // MARK: - Actions on parts (menus, sidebar, 3D view)
-
-    func hideSelection() { parts.hide(parts.selection) }
-    func isolateSelection() { parts.isolate(parts.selection) }
-
-    func zoom(to ids: Set<Int>) {
-        viewport.renderer?.zoom(toParts: ids)
-        undoManager?.setActionName(zoomToName(ids))
-    }
-
-    private func zoomToName(_ ids: Set<Int>) -> String {
-        if ids.count == 1, let id = ids.first, parts.parts.indices.contains(id) {
-            return String(localized: "Zoom To \(parts.name(of: id))")
-        }
-        return String(localized: "Zoom To \(ids.count) Parts")
-    }
-
-    // MARK: - Selection tool
-
-    /// Elements of another kind: parts are deselected first (one selection at a time).
-    func setSelectionMode(_ mode: SelectionMode?) {
-        if let mode, mode != .part, !parts.selection.isEmpty { parts.deselectAll() }
-        selection.setMode(mode)
-    }
-
-    /// The toolbar and menu items: choosing the active mode again turns the tool off.
-    func toggleSelectionMode(_ mode: SelectionMode) {
-        setSelectionMode(selection.mode == mode ? nil : mode)
-    }
-
-    var hasSelection: Bool { !parts.selection.isEmpty || !selection.elements.isEmpty }
-
-    /// Deselect All, Esc, a click on nothing.
-    func deselectAll() {
-        parts.deselectAll()
-        selection.clear()
-    }
-
-    // MARK: - The 3D view's clicks
-
-    /// A click on the 3D view: select what the mode picks under the pointer (⌘ or ⇧ adds or removes
-    /// it). While measuring, it picks a point instead; a double-click finishes an area.
-    func click(at point: CGPoint, extending: Bool, clickCount: Int = 1) {
-        guard let renderer = viewport.renderer else { return }
-        if isMeasuring { return measureClick(at: point, extending: extending, clickCount: clickCount) }
-        guard let mode = selection.mode else { return }
-        guard mode != .part else {
-            renderer.pick(atViewPoint: point) { [weak self] pick in
-                self?.parts.click(part: pick?.part, extending: extending)
-            }
-            return
-        }
-        renderer.pickElement(mode, atViewPoint: point, aids: selection.aids) { [weak self] element in
-            guard let self, selection.mode == mode else { return }
-            selection.click(element, extending: extending)
-        }
-    }
-
-    /// The pointer moved over the 3D view (nil: it left, or the camera moves): highlight what a
-    /// click would select. One pick at a time, the latest position next.
-    func hover(at point: CGPoint?) {
-        guard let renderer = viewport.renderer else { return }
-        if isMeasuring { return measureHover(at: point) }
-        guard let mode = selection.mode else {
-            selection.hover(nil)
-            return
-        }
-        guard !isHoverPicking else {
-            pendingHover = .some(point)
-            return
-        }
-        guard let point, !renderer.isCameraMoving else {
-            selection.hover(nil)
-            return
-        }
-        isHoverPicking = true
-        renderer.pickElement(mode, atViewPoint: point, aids: selection.aids) { [weak self] element in
-            guard let self else { return }
-            isHoverPicking = false
-            if selection.mode == mode { selection.hover(element) }
-            if let next = pendingHover {
-                pendingHover = nil
-                hover(at: next)
-            }
-        }
-    }
-
-    /// The context menu for a right-click on the 3D view. Inside the selection it acts on the
-    /// selection; on another part, on that part only, without selecting it. On a CAD face, Hide
-    /// Face hides that face of that part only.
-    func contextMenu(at point: CGPoint, show: @escaping @MainActor (NSMenu) -> Void) {
-        // On a section plane's border: that section's color.
-        if let slot = viewport.renderer?.sectionHandle(at: point), let id = section.id(forSlot: slot),
-           let item = section.section(id) {
-            let menu = NSMenu()
-            menu.addItem(ColorChoices.menuItem(canReset: item.state.customColor != nil,
-                                               pick: { [weak self] in self?.section.pickColor(id) },
-                                               reset: { [weak self] in self?.section.setColor(id, nil) }))
-            menu.autoenablesItems = false
-            show(menu)
-            return
-        }
-        viewport.renderer?.pick(atViewPoint: point) { [weak self] pick in
-            guard let self else { return }
-            let targets = pick.map { self.parts.targets(forClicked: $0.part) } ?? []
-            let rename = targets.count == 1 ? targets.first.map { id in { self.beginRename(part: id) } } : nil
-            show(self.contextMenu(for: targets, pick: pick, inView: true, rename: rename))
-        }
-    }
-
-    /// The menu of parts, the same in the sidebar (`inView` false) and in the 3D view: Hide (Show
-    /// when they're all hidden), Hide Face under the pointer (CAD, 3D view), Isolate, Show All;
-    /// Rename and Color; Zoom To, Fit View (3D view). Away from any part: Show All, Show Hidden
-    /// Faces, Fit View. `rename` is nil when what's clicked can't be renamed.
-    func contextMenu(for targets: Set<Int>, pick: Pick? = nil, inView: Bool = false,
-                     rename: (() -> Void)? = nil, ungroup: (() -> Void)? = nil) -> NSMenu {
-        let menu = NSMenu()
-        let showAll = ClosureMenuItem(String(localized: "Show All")) { [weak self] in self?.parts.showAll() }
-        showAll.isEnabled = parts.hasHiddenItems
-        let showFaces: ClosureMenuItem? = isCAD ? {
-            let count = parts.hiddenFaceCount
-            let item = ClosureMenuItem(String(localized: "Show Hidden Faces (\(count))")) { [weak self] in
-                self?.parts.showHiddenFaces()
-            }
-            item.isEnabled = count > 0
-            return item
-        }() : nil
-        let fit = ClosureMenuItem(String(localized: "Fit View")) { [weak self] in self?.viewport.fit() }
-        if targets.isEmpty {
-            menu.addItem(showAll)
-            if let showFaces { menu.addItem(showFaces) }
-            if inView { menu.addItem(fit) }
-        } else {
-            if targets.isSubset(of: parts.hidden) {
-                menu.addItem(ClosureMenuItem(String(localized: "Show")) { [weak self] in self?.parts.show(targets) })
-            } else {
-                menu.addItem(ClosureMenuItem(String(localized: "Hide")) { [weak self] in self?.parts.hide(targets) })
-            }
-            if let pick, let face = pick.face {
-                menu.addItem(ClosureMenuItem(String(localized: "Hide Face")) { [weak self] in
-                    self?.parts.hideFace(face, ofPart: pick.part)
-                })
-            }
-            menu.addItem(ClosureMenuItem(String(localized: "Isolate")) { [weak self] in self?.parts.isolate(targets) })
-            menu.addItem(showAll)
-            menu.addItem(.separator())
-            let renameItem = ClosureMenuItem(String(localized: "Rename…")) { rename?() }
-            renameItem.isEnabled = rename != nil
-            menu.addItem(renameItem)
-            let group = ClosureMenuItem(String(localized: "Group Parts")) { [weak self] in self?.parts.groupParts(targets) }
-            group.isEnabled = targets.count > 1
-            menu.addItem(group)
-            if let ungroup { menu.addItem(ClosureMenuItem(String(localized: "Ungroup")) { ungroup() }) }
-            if !isDrawing { // a drawing ignores the parts' colors
-                menu.addItem(ColorChoices.menuItem(
-                    canReset: targets.contains { parts.colorOverrides[$0] != nil },
-                    pick: { [weak self] in self?.parts.pickColor(for: targets) },
-                    reset: { [weak self] in self?.parts.setColor(nil, for: targets) }))
-            }
-            menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem(String(localized: "Zoom To")) { [weak self] in self?.zoom(to: targets) })
-            if inView { menu.addItem(fit) }
-        }
-        menu.autoenablesItems = false
-        return menu
-    }
-
-    /// Rename… from the 3D view: the sidebar opens (if it's closed) and edits the part's name.
-    func beginRename(part id: Int) {
-        showsSidebar = true
-        Task { @MainActor [weak self] in self?.renamePart?(id) }
-    }
-}
-
-/// A menu item that runs a closure.
-@MainActor
-final class ClosureMenuItem: NSMenuItem {
-    private let handler: @MainActor () -> Void
-
-    init(_ title: String, handler: @escaping @MainActor () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-    }
-
-    required init(coder: NSCoder) { fatalError("not used") }
-
-    @objc private func run() { handler() }
 }
 
 extension FocusedValues {

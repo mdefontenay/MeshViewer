@@ -10,19 +10,36 @@ public struct PartListOptions: Sendable, Equatable {
     public var reversed: Bool
     /// Limits from the options menu; the search field's own limits add to them.
     public var limits: PartLimits
-    /// Parts with a McMaster-Carr number go into one group at the top, whatever their assembly,
-    /// and limits don't hide them.
-    public var isolatesMcMaster: Bool
+    /// What goes into one group at the top, whatever its assembly, with limits not hiding it. One
+    /// choice, never both at once.
+    public enum Isolation: String, CaseIterable, Sendable {
+        case none
+        /// Parts with a McMaster-Carr number.
+        case mcMaster
+        /// STEP parts the file gives a material.
+        case material
+    }
+
+    public var isolation: Isolation
+    public var isolatesMcMaster: Bool {
+        get { isolation == .mcMaster }
+        set { isolation = newValue ? .mcMaster : (isolation == .mcMaster ? .none : isolation) }
+    }
+    public var isolatesMaterial: Bool {
+        get { isolation == .material }
+        set { isolation = newValue ? .material : (isolation == .material ? .none : isolation) }
+    }
     /// Parts (and groups) that share a base name fold into groups, level inside level: "Part 1_1",
     /// "Part 1_2", "Part 2_1" make the groups "Part 1" and "Part 2" inside the group "Part".
     public var groupsByName: Bool
 
     public init(sortKey: SortKey = .name, reversed: Bool = false, limits: PartLimits = PartLimits(),
-                isolatesMcMaster: Bool = false, groupsByName: Bool = true) {
+                isolatesMcMaster: Bool = false, isolatesMaterial: Bool = false, groupsByName: Bool = true) {
         self.sortKey = sortKey
         self.reversed = reversed
         self.limits = limits
-        self.isolatesMcMaster = isolatesMcMaster
+        // Asked for both: McMaster wins.
+        self.isolation = isolatesMcMaster ? .mcMaster : isolatesMaterial ? .material : .none
         self.groupsByName = groupsByName
     }
 }
@@ -53,6 +70,8 @@ public final class PartNode: NSObject {
         case custom(Int)
         /// Every McMaster-Carr part, at the top of the list.
         case mcMaster
+        /// Every part with a material, at the top of the list.
+        case material
         case part(Int)
     }
 
@@ -86,7 +105,10 @@ public struct PartCatalog: Sendable {
         var baseName: String
         var foldedBase: [UInt8]
         var isMcMaster: Bool
-        let size: Double
+        /// STEP: the file gives the part a material; how many times the part is repeated.
+        var hasMaterial = false
+        var repeats = 1
+        var size: Double
         var volume: Double?
         let assembly: Int?
     }
@@ -110,6 +132,31 @@ public struct PartCatalog: Sendable {
         self.assemblies = assemblies.map { AssemblyEntry(name: $0.name, folded: PartNames.folded($0.name), parent: $0.parent) }
     }
 
+    /// What the STEP file says about each part (read with the file): the material filter and the
+    /// "×3" of repeated parts.
+    public mutating func setExtras(_ extras: CADExtras) {
+        for id in entries.indices where id < extras.parts.count {
+            entries[id].hasMaterial = extras.parts[id].material != nil
+            entries[id].repeats = extras.parts[id].repeats
+        }
+    }
+
+    /// The names of the assemblies a part is in, outermost first.
+    public func assemblyPath(ofPart id: Int) -> [String] {
+        var path: [String] = []
+        var next = entries[id].assembly
+        while let a = next, assemblies.indices.contains(a), path.count < 64 {
+            path.insert(assemblies[a].name, at: 0)
+            next = assemblies[a].parent
+        }
+        return path
+    }
+
+    public func hasMaterial(ofPart id: Int) -> Bool { entries[id].hasMaterial }
+    public func repeats(ofPart id: Int) -> Int { entries[id].repeats }
+    /// Some part has a material (the Material filter has something to show).
+    public var hasMaterialParts: Bool { entries.contains { $0.hasMaterial } }
+
     private static func entry(name: String, size: Double, volume: Double?, assembly: Int?) -> Entry {
         let base = PartNames.baseName(name)
         return Entry(name: name, folded: PartNames.folded(name), baseName: base, foldedBase: PartNames.folded(base),
@@ -124,7 +171,10 @@ public struct PartCatalog: Sendable {
 
     public mutating func rename(part id: Int, to name: String) {
         let old = entries[id]
-        entries[id] = Self.entry(name: name, size: old.size, volume: old.volume, assembly: old.assembly)
+        var renamed = Self.entry(name: name, size: old.size, volume: old.volume, assembly: old.assembly)
+        renamed.hasMaterial = old.hasMaterial
+        renamed.repeats = old.repeats
+        entries[id] = renamed
     }
 
     public mutating func rename(assembly id: Int, to name: String) {
@@ -136,13 +186,19 @@ public struct PartCatalog: Sendable {
         customGroups = groups
     }
 
+    /// The parts' surface areas (computed in the background after the file opens) replace the
+    /// bounding-box diagonal each part has until then.
+    public mutating func setAreas(_ areas: [Double]) {
+        for id in entries.indices where id < areas.count { entries[id].size = areas[id] }
+    }
+
     public mutating func setVolumes(_ volumes: [Double?]) {
         for id in entries.indices where id < volumes.count { entries[id].volume = volumes[id] }
     }
 
     // MARK: - The list
 
-    private static let top = -1, mcMaster = -2
+    private static let top = -1, isolated = -2
 
     /// The rows of the list: the file's assemblies, and inside each level the parts that share a
     /// base name folded into one group. Only parts that match the query and limits are listed;
@@ -156,12 +212,16 @@ public struct PartCatalog: Sendable {
         var levels: [Int: [Int]] = [:]
         var customMembers: [Int: [Int]] = [:]
         for (id, entry) in entries.enumerated() where PartNames.contains(entry.folded, query.text) {
-            let isolated = options.isolatesMcMaster && entry.isMcMaster
+            let isolated = switch options.isolation {
+            case .none: false
+            case .mcMaster: entry.isMcMaster
+            case .material: entry.hasMaterial
+            }
             guard isolated || limits.admits(size: entry.size, volume: entry.volume) else { continue }
             if let group = groupOf[id] {
                 customMembers[group, default: []].append(id)
             } else {
-                levels[isolated ? Self.mcMaster : entry.assembly ?? Self.top, default: []].append(id)
+                levels[isolated ? Self.isolated : entry.assembly ?? Self.top, default: []].append(id)
             }
         }
         // A custom group goes in the level all its parts share, else at the top.
@@ -177,9 +237,11 @@ public struct PartCatalog: Sendable {
         let order = Order(catalog: self, key: options.sortKey, reversed: options.reversed)
         let build = Build(levels: levels, childAssemblies: childAssemblies, customs: customs, groupsByName: options.groupsByName)
         var roots = order.sorted(rows(Self.top, build))
-        if let isolated = levels[Self.mcMaster] {
-            let node = PartNode(kind: .mcMaster, key: "mcmaster", name: String(localized: "McMaster Parts"))
-            node.children = order.sorted(rows(Self.mcMaster, Build(levels: [Self.mcMaster: isolated], childAssemblies: [:],
+        if let isolated = levels[Self.isolated] {
+            let material = options.isolation == .material
+            let node = PartNode(kind: material ? .material : .mcMaster, key: material ? "material" : "mcmaster",
+                                name: material ? String(localized: "Material Parts") : String(localized: "McMaster Parts"))
+            node.children = order.sorted(rows(Self.isolated, Build(levels: [Self.isolated: isolated], childAssemblies: [:],
                                                                    customs: [:], groupsByName: options.groupsByName)))
             node.parts = node.children.flatMap(\.parts)
             roots.insert(node, at: 0) // always first
@@ -274,7 +336,7 @@ public struct PartCatalog: Sendable {
             }.map(\.node)
         }
 
-        /// A part's size or volume; a group's or assembly's largest.
+        /// A part's surface area or volume; a group's or assembly's largest.
         private func value(_ node: PartNode) -> Double? {
             switch key {
             case .name: nil
@@ -287,7 +349,7 @@ public struct PartCatalog: Sendable {
             switch node.kind {
             case .assembly(let a): catalog.assemblies[a].folded
             case .part(let id): catalog.entries[id].folded
-            case .group, .custom, .mcMaster: PartNames.folded(node.name)
+            case .group, .custom, .mcMaster, .material: PartNames.folded(node.name)
             }
         }
     }

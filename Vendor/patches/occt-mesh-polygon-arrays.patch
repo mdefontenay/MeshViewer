@@ -1,0 +1,218 @@
+--- a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_Delaun.cxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_Delaun.cxx
+@@ -1074,17 +1074,20 @@
+ 
+   const BRepMesh_Edge& aRefEdge = GetEdge(theStartEdgeId);
+ 
+-  IMeshData::SequenceOfInteger aPolygon;
++  // Mesh Viewer: the polygon and its boxes are arrays while the polygon is walked (each new link
++  // is checked against all the previous ones: a list walk per check made this quadratic search
++  // most of the meshing time on large faces), and sequences again for the rest.
++  std::vector<int> aPolygon;
+   int                          aStartNode, aPivotNode;
+   if (isForward)
+   {
+-    aPolygon.Append(theStartEdgeId);
++    aPolygon.push_back(theStartEdgeId);
+     aStartNode = aRefEdge.FirstNode();
+     aPivotNode = aRefEdge.LastNode();
+   }
+   else
+   {
+-    aPolygon.Append(-theStartEdgeId);
++    aPolygon.push_back(-theStartEdgeId);
+     aStartNode = aRefEdge.LastNode();
+     aPivotNode = aRefEdge.FirstNode();
+   }
+@@ -1102,8 +1105,8 @@
+   // Auxiliary structures.
+   // Bounding boxes of polygon links to be used for preliminary
+   // analysis of intersections
+-  IMeshData::SequenceOfBndB2d aBoxes;
+-  fillBndBox(aBoxes, aStartEdgeVertexS, aPivotVertex);
++  std::vector<Bnd_B2d> aBoxes(1);
++  UpdateBndBox(aStartEdgeVertexS.Coord(), aPivotVertex.Coord(), aBoxes.back());
+ 
+   // Hanging ends
+   IMeshData::MapOfInteger aDeadLinks;
+@@ -1142,28 +1145,28 @@
+       aPivotNode   = aNextPivotNode;
+       aPivotVertex = GetVertex(aNextPivotNode);
+ 
+-      aBoxes.Append(aNextLinkBndBox);
+-      aPolygon.Append(aNextLinkId);
++      aBoxes.push_back(aNextLinkBndBox);
++      aPolygon.push_back(aNextLinkId);
+ 
+       isSkipLeprous = true;
+     }
+     else
+     {
+       // Nothing to do
+-      if (aPolygon.Length() == 1)
++      if (aPolygon.size() == 1)
+       {
+         return false;
+       }
+ 
+       // Return to the previous point
+-      int aDeadLinkId = std::abs(aPolygon.Last());
++      int aDeadLinkId = std::abs(aPolygon.back());
+       aDeadLinks.Add(aDeadLinkId);
+ 
+       aLeprousLinks.Remove(aDeadLinkId);
+-      aPolygon.Remove(aPolygon.Length());
+-      aBoxes.Remove(aBoxes.Length());
++      aPolygon.pop_back();
++      aBoxes.pop_back();
+ 
+-      int                  aPrevLinkInfo = aPolygon.Last();
++      int                  aPrevLinkInfo = aPolygon.back();
+       const BRepMesh_Edge& aPrevLink     = GetEdge(std::abs(aPrevLinkInfo));
+ 
+       if (aPrevLinkInfo > 0)
+@@ -1184,13 +1187,20 @@
+     }
+   }
+ 
+-  if (aPolygon.Length() < 3)
++  if (aPolygon.size() < 3)
+   {
+     return false;
+   }
+ 
+-  cleanupPolygon(aPolygon, aBoxes);
+-  meshPolygon(aPolygon, aBoxes, theSkipped);
++  IMeshData::SequenceOfInteger aPolygonSeq;
++  IMeshData::SequenceOfBndB2d  aBoxesSeq;
++  for (size_t i = 0; i < aPolygon.size(); ++i)
++  {
++    aPolygonSeq.Append(aPolygon[i]);
++    aBoxesSeq.Append(aBoxes[i]);
++  }
++  cleanupPolygon(aPolygonSeq, aBoxesSeq);
++  meshPolygon(aPolygonSeq, aBoxesSeq, theSkipped);
+ 
+   return true;
+ }
+@@ -1207,8 +1217,8 @@
+                                          const int&                             thePivotNode,
+                                          const BRepMesh_Vertex&                 thePivotVertex,
+                                          const gp_Vec2d&                        theRefLinkDir,
+-                                         const IMeshData::SequenceOfBndB2d&     theBoxes,
+-                                         const IMeshData::SequenceOfInteger&    thePolygon,
++                                         const std::vector<Bnd_B2d>&            theBoxes,
++                                         const std::vector<int>&                thePolygon,
+                                          const Handle(IMeshData::MapOfInteger)& theSkipped,
+                                          const bool&                            isSkipLeprous,
+                                          IMeshData::MapOfInteger&               theLeprousLinks,
+@@ -1342,12 +1352,68 @@
+ 
+   bool isFrontier = (theLink.Movability() == BRepMesh_Frontier);
+ 
+-  for (int aPolyIt = 1; aPolyIt <= aPolyLen; ++aPolyIt)
++  // Mesh Viewer: walk both sequences with iterators instead of Value(i), which looks the node
++  // up from the sequence's cached position at every step (the same links, in the same order).
++  IMeshData::SequenceOfInteger::Iterator aLinkIt(thePolygon);
++  IMeshData::SequenceOfBndB2d::Iterator  aBoxIt(thePolyBoxes);
++  for (int aPolyIt = 1; aPolyIt <= aPolyLen; ++aPolyIt, aLinkIt.Next(), aBoxIt.Next())
+   {
+-    if (!theLinkBndBox.IsOut(thePolyBoxes.Value(aPolyIt)))
++    if (!theLinkBndBox.IsOut(aBoxIt.Value()))
+     {
+       // intersection is possible...
+-      int                  aPolyLinkId = std::abs(thePolygon(aPolyIt));
++      int                  aPolyLinkId = std::abs(aLinkIt.Value());
++      const BRepMesh_Edge& aPolyLink   = GetEdge(aPolyLinkId);
++
++      // skip intersections between frontier edges
++      if (aPolyLink.Movability() == BRepMesh_Frontier && isFrontier)
++      {
++        continue;
++      }
++
++      gp_Pnt2d                   anIntPnt;
++      BRepMesh_GeomTool::IntFlag aIntFlag =
++        intSegSeg(theLink, aPolyLink, isConsiderEndPointTouch, isConsiderPointOnEdge, anIntPnt);
++
++      if (aIntFlag != BRepMesh_GeomTool::NoIntersection)
++      {
++        return false;
++      }
++    }
++  }
++
++  // Ok, no intersection
++  return true;
++}
++
++//=================================================================================================
++
++bool BRepMesh_Delaun::checkIntersection(const BRepMesh_Edge&        theLink,
++                                        const std::vector<int>&     thePolygon,
++                                        const std::vector<Bnd_B2d>& thePolyBoxes,
++                                        const bool                  isConsiderEndPointTouch,
++                                        const bool                  isConsiderPointOnEdge,
++                                        const bool                  isSkipLastEdge,
++                                        Bnd_B2d&                    theLinkBndBox) const
++{
++  UpdateBndBox(GetVertex(theLink.FirstNode()).Coord(),
++               GetVertex(theLink.LastNode()).Coord(),
++               theLinkBndBox);
++
++  size_t aPolyLen = thePolygon.size();
++  // Don't check intersection with the last link
++  if (isSkipLastEdge && aPolyLen > 0)
++  {
++    --aPolyLen;
++  }
++
++  bool isFrontier = (theLink.Movability() == BRepMesh_Frontier);
++
++  for (size_t aPolyIt = 0; aPolyIt < aPolyLen; ++aPolyIt)
++  {
++    if (!theLinkBndBox.IsOut(thePolyBoxes[aPolyIt]))
++    {
++      // intersection is possible...
++      int                  aPolyLinkId = std::abs(thePolygon[aPolyIt]);
+       const BRepMesh_Edge& aPolyLink   = GetEdge(aPolyLinkId);
+ 
+       // skip intersections between frontier edges
+--- a/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_Delaun.hxx
++++ b/src/ModelingAlgorithms/TKMesh/BRepMesh/BRepMesh_Delaun.hxx
+@@ -24,6 +24,8 @@
+ #include <IMeshData_Types.hxx>
+ #include <BRepMesh_DataStructureOfDelaun.hxx>
+ #include <BRepMesh_GeomTool.hxx>
++
++#include <vector>
+ #include <Message_ProgressRange.hxx>
+ 
+ class Bnd_Box2d;
+@@ -187,8 +189,8 @@
+                           const int&                             thePivotNode,
+                           const BRepMesh_Vertex&                 thePivotVertex,
+                           const gp_Vec2d&                        theRefLinkDir,
+-                          const IMeshData::SequenceOfBndB2d&     theBoxes,
+-                          const IMeshData::SequenceOfInteger&    thePolygon,
++                          const std::vector<Bnd_B2d>&            theBoxes,
++                          const std::vector<int>&                thePolygon,
+                           const Handle(IMeshData::MapOfInteger)& theSkipped,
+                           const bool&                            isSkipLeprous,
+                           IMeshData::MapOfInteger&               theLeprousLinks,
+@@ -206,6 +208,15 @@
+                          const bool                          isConsiderPointOnEdge,
+                          const bool                          isSkipLastEdge,
+                          Bnd_B2d&                            theLinkBndBox) const;
++
++  //! The same, for a polygon held in arrays (Mesh Viewer: contiguous while it's being built).
++  bool checkIntersection(const BRepMesh_Edge&        theLink,
++                         const std::vector<int>&     thePolygon,
++                         const std::vector<Bnd_B2d>& thePolyBoxes,
++                         const bool                  isConsiderEndPointTouch,
++                         const bool                  isConsiderPointOnEdge,
++                         const bool                  isSkipLastEdge,
++                         Bnd_B2d&                    theLinkBndBox) const;
+ 
+   //! Triangulatiion of a closed polygon described by the list
+   //! of indexes of its edges in the structure.

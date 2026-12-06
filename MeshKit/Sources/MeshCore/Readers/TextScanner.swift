@@ -112,8 +112,10 @@ struct TextCursor {
                 q = r
             }
         }
-        // Numbers end at a space, a line end, a slash (OBJ face indices) or a comma (Tecplot).
-        if q < end, q.pointee > 0x20, q.pointee != UInt8(ascii: "/"), q.pointee != UInt8(ascii: ",") { return nil }
+        // Numbers end at a space, a line end, a slash (OBJ face indices), a comma (Tecplot) or a
+        // closing parenthesis (OpenFOAM vectors).
+        if q < end, q.pointee > 0x20, q.pointee != UInt8(ascii: "/"), q.pointee != UInt8(ascii: ","),
+           q.pointee != UInt8(ascii: ")") { return nil }
         p = q
         let value = Self.scale(mantissa, exponent)
         return negative ? -value : value

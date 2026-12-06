@@ -1,3 +1,5 @@
+import simd
+
 /// Short walks from a picked triangle or segment to the element it belongs to (DESIGN.md §2.2,
 /// §8.5): a cell's triangles are consecutive, a CAD edge's segments too, a drawing's line too.
 /// Each walk touches only the element itself, never the whole model.
@@ -131,18 +133,31 @@ extension CADStructure {
 }
 
 extension ModelLines {
-    /// The line a segment belongs to: the consecutive segments of its part that join end to start.
+    /// The straight line a segment belongs to: the consecutive segments of its part that join end
+    /// to start and keep the same direction (a polyline's corner starts a new line).
     public func lineSegments(containing segment: Int, positions: SharedArray<Float>) -> Range<Int> {
-        func joins(_ s: Int) -> Bool { // segment s starts where segment s - 1 ends
+        let p = positions.pointer
+        func point(_ node: UInt32) -> SIMD3<Double> {
+            SIMD3(Double(p[3 * Int(node)]), Double(p[3 * Int(node) + 1]), Double(p[3 * Int(node) + 2]))
+        }
+        func joins(_ s: Int) -> Bool { // segment s continues segment s - 1 in a straight line
             guard parts[s] == parts[s - 1] else { return false }
             let a = Int(nodes[2 * s - 1]), b = Int(nodes[2 * s])
-            if a == b { return true }
-            let p = positions.pointer
-            return p[3 * a] == p[3 * b] && p[3 * a + 1] == p[3 * b + 1] && p[3 * a + 2] == p[3 * b + 2]
+            if a != b, p[3 * a] != p[3 * b] || p[3 * a + 1] != p[3 * b + 1] || p[3 * a + 2] != p[3 * b + 2] { return false }
+            let before = point(nodes[2 * s - 1]) - point(nodes[2 * s - 2])
+            let after = point(nodes[2 * s + 1]) - point(nodes[2 * s])
+            return Self.isStraight(before, after)
         }
         var first = segment, end = segment + 1
         while first > 0, joins(first) { first -= 1 }
         while end < count, joins(end) { end += 1 }
         return first..<end
+    }
+
+    /// Two directions that point the same way (within a thousandth of a degree: file rounding).
+    static func isStraight(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Bool {
+        let la = simd_length(a), lb = simd_length(b)
+        guard la > 0, lb > 0 else { return true } // a point-like segment doesn't break a line
+        return simd_dot(a, b) > 0 && simd_length(simd_cross(a, b)) <= 2e-5 * la * lb
     }
 }

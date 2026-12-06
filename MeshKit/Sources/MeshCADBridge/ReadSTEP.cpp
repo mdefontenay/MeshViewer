@@ -1,8 +1,10 @@
 // Reading a STEP file into parts, shapes, faces and borders (DESIGN.md §5.3).
 
-#include "CADDocument.hpp"
+#include "ParallelRepair.hpp"
+#include "ReadExtras.hpp"
 
 #include <BRepGProp.hxx>
+#include <gp_Mat.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <Message.hxx>
@@ -19,28 +21,33 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
+#include <StepData_StepModel.hxx>
 #include <XCAFApp_Application.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <XSControl_TransferReader.hxx>
+#include <XSControl_WorkSession.hxx>
 
+#include <chrono>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <tuple>
 
-namespace {
+std::mutex &MCADTranslationMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
 
-/// STEP translation reads and writes global settings (Interface_Static), so files are
-/// translated one at a time. Meshing, the slow part, runs concurrently.
-std::mutex translationMutex;
-
-/// OpenCASCADE prints its messages to the console by default.
-void silenceMessages() {
+void MCADSilenceMessages() {
     static std::once_flag once;
     std::call_once(once, [] {
         Message::DefaultMessenger()->RemovePrinters(STANDARD_TYPE(Message_PrinterOStream));
     });
 }
+
+namespace {
 
 std::string nameOf(const TDF_Label &label) {
     occ::handle<TDataStd_Name> name;
@@ -95,10 +102,13 @@ MCADShape makeShape(const TopoDS_Shape &base, bool looseFacesOnly) {
 /// and its faces outside solids one more part. Copies of the same geometry share one shape.
 class PartCollector {
 public:
-    PartCollector(const occ::handle<XCAFDoc_ShapeTool> &shapeTool, MCADDocument &document)
-        : shapeTool(shapeTool), document(document) {}
+    PartCollector(const occ::handle<XCAFDoc_ShapeTool> &shapeTool, MCADParallelRepair &repair, MCADDocument &document,
+                  MCADExtrasReader *extras)
+        : shapeTool(shapeTool), repair(repair), document(document), extras(extras) {}
 
-    void visit(const TDF_Label &label, const TopLoc_Location &location, const std::string &name, uint32_t assembly) {
+    /// `component`: the instance of the product in its assembly (null at the top).
+    void visit(const TDF_Label &label, const TopLoc_Location &location, const std::string &name, uint32_t assembly,
+               const TDF_Label &component = TDF_Label()) {
         if (XCAFDoc_ShapeTool::IsAssembly(label)) {
             uint32_t self = uint32_t(document.assemblies.size());
             document.assemblies.push_back({name, assembly});
@@ -111,33 +121,38 @@ public:
                 }
                 std::string productName = nameOf(product);
                 visit(product, location * XCAFDoc_ShapeTool::GetLocation(component),
-                      productName.empty() ? nameOf(component) : productName, self);
+                      productName.empty() ? nameOf(component) : productName, self, component);
             }
             return;
         }
-        addProduct(label, location, name, assembly);
+        addProduct(label, location, name, assembly, component);
     }
 
 private:
+    MCADExtrasReader *extras;
     occ::handle<XCAFDoc_ShapeTool> shapeTool;
+    MCADParallelRepair &repair;
     MCADDocument &document;
     NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> seenRoots;
     /// (geometry, orientation, loose faces only) → shape number.
     std::map<std::tuple<const void *, int, bool>, uint32_t> shapeNumbers;
 
-    void addProduct(const TDF_Label &label, const TopLoc_Location &location, const std::string &name, uint32_t assembly) {
-        TopoDS_Shape shape = XCAFDoc_ShapeTool::GetShape(label);
-        if (shape.IsNull()) {
+    void addProduct(const TDF_Label &label, const TopLoc_Location &location, const std::string &name, uint32_t assembly,
+                    const TDF_Label &component) {
+        TopoDS_Shape translated = XCAFDoc_ShapeTool::GetShape(label);
+        if (translated.IsNull()) {
             return;
         }
+        TopoDS_Shape shape = repair.repaired(translated);
         TopoDS_Shape root = shape.Located(TopLoc_Location());
         if (seenRoots.Add(root)) {
             document.meshRoots.push_back(root);
         }
         TopoDS_Shape placed = shape.Moved(location);
 
+        // The labels hold the translated solids (their names), in the same order as the repaired ones.
         std::vector<TopoDS_Shape> solids;
-        for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) {
+        for (TopExp_Explorer it(translated, TopAbs_SOLID); it.More(); it.Next()) {
             solids.push_back(it.Current());
         }
         size_t i = 0;
@@ -150,13 +165,16 @@ private:
             if (solidName.empty() && !name.empty()) {
                 solidName = solids.size() > 1 ? name + " " + std::to_string(i + 1) : name;
             }
-            addPart(solidName, it.Current(), false, assembly);
+            addPart(solidName, it.Current(), false, assembly, extras, component, label, subLabel, translated, solids[i], uint32_t(i));
         }
-        addPart(name, placed, true, assembly); // faces that aren't in a solid (surface models, loose shells)
+        // Faces that aren't in a solid (surface models, loose shells).
+        addPart(name, placed, true, assembly, extras, component, label, TDF_Label(), translated, translated, 0);
     }
 
     /// A placed solid or product: its geometry without the placement is the shape.
-    void addPart(const std::string &name, const TopoDS_Shape &placed, bool looseFacesOnly, uint32_t assembly) {
+    void addPart(const std::string &name, const TopoDS_Shape &placed, bool looseFacesOnly, uint32_t assembly,
+                 MCADExtrasReader *extras, const TDF_Label &component, const TDF_Label &product, const TDF_Label &solid,
+                 const TopoDS_Shape &translatedProduct, const TopoDS_Shape &translatedSolid, uint32_t solidIndex) {
         TopoDS_Shape base = placed.Located(TopLoc_Location());
         auto key = std::make_tuple(static_cast<const void *>(base.TShape().get()), int(base.Orientation()), looseFacesOnly);
         auto found = shapeNumbers.find(key);
@@ -169,80 +187,147 @@ private:
                 return;
             }
             number = uint32_t(document.shapes.size());
+            if (extras) {
+                // Face names go by position: only when the repaired solid kept the translated one's faces.
+                std::vector<std::string> names = extras->faceNames(product, translatedSolid, looseFacesOnly);
+                if (names.size() == shape.faces.size()) shape.faceNames = std::move(names);
+            }
             document.shapes.push_back(std::move(shape));
             shapeNumbers[key] = number;
         }
-        document.parts.push_back({name, number, placed.Location().Transformation(), assembly});
+        document.parts.push_back({name, number, placed.Location().Transformation(), assembly, {}});
+        if (extras) {
+            document.parts.back().extras = extras->partExtras(component, product, solid, looseFacesOnly, solidIndex);
+        }
     }
 };
 
+/// Milliseconds since `start`, and restarts it.
+double lap(std::chrono::steady_clock::time_point &start) {
+    auto now = std::chrono::steady_clock::now();
+    double milliseconds = std::chrono::duration<double, std::milli>(now - start).count();
+    start = now;
+    return milliseconds;
+}
+
+/// One translation: parsing, translating and collecting parts. With `parallelRepair`, files
+/// that allow it are translated without repairs and their solids repaired in parallel
+/// (ParallelRepair.cpp). Returns NULL with MCADStatusOK when the solids turned out not to be
+/// repairable separately: translate again without `parallelRepair`.
+MCADDocument *translate(const char *path, MCADCallbacks callbacks, bool parallelRepair, bool extras, MCADStatus *status) {
+    auto start = std::chrono::steady_clock::now();
+    MCADTranslation times = {};
+    STEPCAFControl_Reader reader;
+    reader.SetNameMode(true);
+    // Colors, layers, materials, part numbers and saved views only when asked: previews skip them.
+    reader.SetColorMode(extras);
+    reader.SetLayerMode(extras);
+    reader.SetPropsMode(false);
+    reader.SetGDTMode(false);
+    reader.SetMatMode(extras);
+    reader.SetViewMode(extras);
+    reader.SetMetaMode(false);
+    reader.SetProductMetaMode(extras);
+    reader.SetSHUOMode(false);
+
+    // Parsing has no progress of its own: it's the first half, translation the second.
+    if (reader.ReadFile(path) != IFSelect_RetDone) {
+        *status = MCADStatusInvalidFile;
+        return nullptr;
+    }
+    times.parseMilliseconds = lap(start);
+    MCADReport(callbacks, 0.5);
+    if (extras) {
+        reader.ChangeReader().StepModel()->InternalParameters.ReadSubshapeNames = true; // face names
+    }
+    // The unit the file was made in (its first shape representation's).
+    NCollection_Sequence<TCollection_AsciiString> lengthUnits, angleUnits, solidAngleUnits;
+    reader.ChangeReader().FileUnits(lengthUnits, angleUnits, solidAngleUnits);
+    std::string lengthUnit = lengthUnits.IsEmpty() ? std::string() : lengthUnits.First().ToCString();
+
+    MCADParallelRepair repair;
+    bool repairLater = parallelRepair && repair.prepare(reader.ChangeReader().StepModel());
+    if (repairLater) {
+        reader.SetShapeProcessFlags(ShapeProcess::OperationsFlags()); // no repairs while translating
+    }
+    occ::handle<TDocStd_Document> xcaf;
+    occ::handle<XCAFApp_Application> application = XCAFApp_Application::GetApplication();
+    application->NewDocument("MDTV-XCAF", xcaf);
+    // Translating alone is quick (82 ms of 1 s on the nose cone); repairs are the rest.
+    occ::handle<MCADProgress> progress = new MCADProgress(callbacks, 0.5, repairLater ? 0.05 : 0.5);
+    bool transferred = reader.Transfer(xcaf, progress->Start());
+    times.translateMilliseconds = lap(start);
+    if (MCADIsCancelled(callbacks)) {
+        application->Close(xcaf);
+        *status = MCADStatusCancelled;
+        return nullptr;
+    }
+    if (!transferred) {
+        application->Close(xcaf);
+        *status = MCADStatusInvalidFile;
+        return nullptr;
+    }
+
+    occ::handle<XCAFDoc_ShapeTool> shapeTool = XCAFDoc_DocumentTool::ShapeTool(xcaf->Main());
+    if (repairLater) {
+        // The reader filled in its default repair settings while translating.
+        bool repaired = repair.repair(reader.ChangeReader().WS()->TransferReader()->TransientProcess(),
+                                      reader.ChangeReader().GetShapeFixParameters(), callbacks, 0.55, 0.45);
+        times.repairMilliseconds = lap(start);
+        if (MCADIsCancelled(callbacks)) {
+            application->Close(xcaf);
+            *status = MCADStatusCancelled;
+            return nullptr;
+        }
+        if (!repaired) {
+            application->Close(xcaf);
+            *status = MCADStatusOK;
+            return nullptr;
+        }
+        times.repairedInParallel = true;
+    }
+
+    auto *document = new MCADDocument();
+    document->lengthUnit = lengthUnit;
+    NCollection_Sequence<TDF_Label> roots;
+    shapeTool->GetFreeShapes(roots);
+    std::unique_ptr<MCADExtrasReader> extrasReader;
+    if (extras) extrasReader = std::make_unique<MCADExtrasReader>(xcaf, *document, reader.ChangeReader().StepModel());
+    PartCollector collector(shapeTool, repair, *document, extrasReader.get());
+    std::vector<TDF_Label> rootLabels;
+    for (const TDF_Label &root : roots) {
+        rootLabels.push_back(root);
+        collector.visit(root, TopLoc_Location(), nameOf(root), MCADNoAssembly);
+    }
+    if (extrasReader) extrasReader->finish(reader, rootLabels);
+    application->Close(xcaf); // the shapes stay alive through their handles
+    times.collectMilliseconds = lap(start);
+    document->translation = times;
+
+    if (document->parts.empty()) {
+        delete document;
+        *status = MCADStatusNoGeometry;
+        return nullptr;
+    }
+    *status = MCADStatusOK;
+    return document;
+}
+
 } // namespace
 
-extern "C" MCADDocument *MCADReadSTEP(const char *path, MCADCallbacks callbacks, MCADStatus *status) {
-    silenceMessages();
+extern "C" MCADDocument *MCADReadSTEP(const char *path, bool parallelRepair, bool extras, MCADCallbacks callbacks, MCADStatus *status) {
+    MCADSilenceMessages();
     try {
-        std::lock_guard<std::mutex> lock(translationMutex);
+        std::lock_guard<std::mutex> lock(MCADTranslationMutex());
         if (MCADIsCancelled(callbacks)) {
             *status = MCADStatusCancelled;
             return nullptr;
         }
-
-        STEPCAFControl_Reader reader;
-        reader.SetNameMode(true);
-        reader.SetColorMode(false); // colors, layers and materials: a later step
-        reader.SetLayerMode(false);
-        reader.SetPropsMode(false);
-        reader.SetGDTMode(false);
-        reader.SetMatMode(false);
-        reader.SetViewMode(false);
-        reader.SetMetaMode(false);
-        reader.SetProductMetaMode(false);
-        reader.SetSHUOMode(false);
-
-        // Parsing has no progress of its own: it's the first half, translation the second.
-        if (reader.ReadFile(path) != IFSelect_RetDone) {
-            *status = MCADStatusInvalidFile;
-            return nullptr;
+        MCADDocument *document = translate(path, callbacks, parallelRepair, extras, status);
+        if (document == nullptr && *status == MCADStatusOK) {
+            // The solids couldn't be repaired separately: read again, repairing as the translator does.
+            document = translate(path, callbacks, false, extras, status);
         }
-        MCADReport(callbacks, 0.5);
-        // The unit the file was made in (its first shape representation's).
-        NCollection_Sequence<TCollection_AsciiString> lengthUnits, angleUnits, solidAngleUnits;
-        reader.ChangeReader().FileUnits(lengthUnits, angleUnits, solidAngleUnits);
-        std::string lengthUnit = lengthUnits.IsEmpty() ? std::string() : lengthUnits.First().ToCString();
-
-        occ::handle<TDocStd_Document> xcaf;
-        occ::handle<XCAFApp_Application> application = XCAFApp_Application::GetApplication();
-        application->NewDocument("MDTV-XCAF", xcaf);
-        occ::handle<MCADProgress> progress = new MCADProgress(callbacks, 0.5, 0.5);
-        bool transferred = reader.Transfer(xcaf, progress->Start());
-        if (MCADIsCancelled(callbacks)) {
-            application->Close(xcaf);
-            *status = MCADStatusCancelled;
-            return nullptr;
-        }
-        if (!transferred) {
-            application->Close(xcaf);
-            *status = MCADStatusInvalidFile;
-            return nullptr;
-        }
-
-        auto *document = new MCADDocument();
-        document->lengthUnit = lengthUnit;
-        occ::handle<XCAFDoc_ShapeTool> shapeTool = XCAFDoc_DocumentTool::ShapeTool(xcaf->Main());
-        NCollection_Sequence<TDF_Label> roots;
-        shapeTool->GetFreeShapes(roots);
-        PartCollector collector(shapeTool, *document);
-        for (const TDF_Label &root : roots) {
-            collector.visit(root, TopLoc_Location(), nameOf(root), MCADNoAssembly);
-        }
-        application->Close(xcaf); // the shapes stay alive through their handles
-
-        if (document->parts.empty()) {
-            delete document;
-            *status = MCADStatusNoGeometry;
-            return nullptr;
-        }
-        *status = MCADStatusOK;
         return document;
     } catch (const Standard_Failure &) {
         *status = MCADStatusInvalidFile;
@@ -256,6 +341,10 @@ extern "C" MCADCounts MCADGetCounts(const MCADDocument *document) {
     return {document->parts.size(), document->shapes.size(), document->faceCount(),
             document->nodeCount, document->triangleCount, document->borderSegmentCount,
             document->assemblies.size()};
+}
+
+extern "C" MCADTranslation MCADGetTranslation(const MCADDocument *document) {
+    return document->translation;
 }
 
 extern "C" const char *MCADLengthUnit(const MCADDocument *document) {
@@ -301,6 +390,39 @@ extern "C" bool MCADShapeVolume(const MCADDocument *document, size_t shape, doub
         BRepGProp::VolumeProperties(found.base, properties, true); // closed shells only
         *volume = std::abs(properties.Mass());
         return *volume > 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" bool MCADPartMassProperties(const MCADDocument *document, size_t part, MCADMassProperties *result) {
+    try {
+        const MCADPart &found = document->parts[part];
+        const MCADShape &shape = document->shapes[found.shape];
+        if (!shape.isSolid) {
+            return false;
+        }
+        TopoDS_Shape placed = shape.base.Moved(TopLoc_Location(found.placement));
+        GProp_GProps properties;
+        BRepGProp::VolumeProperties(placed, properties, true); // closed shells only
+        double mass = properties.Mass();
+        if (std::abs(mass) <= 0) {
+            return false;
+        }
+        // A mirrored placement turns the solid inside out: its sums come out negative.
+        double sign = mass < 0 ? -1 : 1;
+        result->volume = mass * sign;
+        gp_Pnt center = properties.CentreOfMass();
+        result->center[0] = center.X();
+        result->center[1] = center.Y();
+        result->center[2] = center.Z();
+        gp_Mat inertia = properties.MatrixOfInertia();
+        for (int row = 0; row < 3; row++) {
+            for (int column = 0; column < 3; column++) {
+                result->inertia[row * 3 + column] = sign * inertia.Value(row + 1, column + 1);
+            }
+        }
+        return true;
     } catch (...) {
         return false;
     }

@@ -11,8 +11,8 @@ struct MeshingControlButton: View {
             .help("Meshing Control")
             .popover(isPresented: $isPresented, arrowEdge: .top) {
                 MeshingControlView(document: document)
-                    .padding(16)
-                    .frame(width: 280)
+                    .padding(UIStandards.Popover.padding)
+                    .frame(width: UIStandards.Popover.narrowWidth)
             }
     }
 }
@@ -31,14 +31,8 @@ struct MeshingControlView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Meshing Control")
-                    .font(.headline)
-                Spacer()
-                Text(shownLevel.title)
-                    .foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: UIStandards.Spacing.list) {
+            PopoverHeader("Meshing Control") { Text(shownLevel.title) }
             Slider(
                 value: Binding(get: { position ?? Double(document.meshingLevel.rawValue) },
                                set: { value in
@@ -58,16 +52,14 @@ struct MeshingControlView: View {
             }
             .labelsHidden()
             .controlSize(.regular)
+            .resetsOnDoubleClick { // the level every file opens at
+                position = Double(MeshingLevel.medium.rawValue)
+                commit()
+            }
             .accessibilityValue(Text(shownLevel.title))
-            if let progress = document.remeshProgress {
-                ProgressView(value: progress) {
-                    Text("Meshing…")
-                }
-                .controlSize(.regular)
-            } else if let count = document.loaded?.model.drawnTriangleCount {
+            if document.remeshProgress == nil, let count = document.loaded?.model.drawnTriangleCount {
                 Text("^[\(count) triangle](inflect: true)")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .secondaryLabelStyle()
                     .monospacedDigit()
             }
         }

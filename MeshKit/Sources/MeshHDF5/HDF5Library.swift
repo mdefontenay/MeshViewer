@@ -43,6 +43,7 @@ public enum HDF5Error: Error, Equatable, LocalizedError {
     case missing(path: String)
     case readFailed(path: String)
     case wrongType(path: String)
+    case writeFailed(path: String)
     case tooSmall(path: String, needed: Int, available: Int)
 
     public var errorDescription: String? {
@@ -53,6 +54,7 @@ public enum HDF5Error: Error, Equatable, LocalizedError {
         case .missing(let path): String(localized: "The file has no “\(path)”.")
         case .readFailed(let path): String(localized: "“\(path)” couldn’t be read.")
         case .wrongType(let path): String(localized: "“\(path)” doesn’t have the expected type.")
+        case .writeFailed(let path): String(localized: "“\(path)” couldn’t be written.")
         case .tooSmall(let path, let needed, let available):
             String(localized: "“\(path)” has \(needed) values, but there’s room for \(available).")
         }

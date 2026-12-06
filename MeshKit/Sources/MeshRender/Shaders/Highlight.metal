@@ -119,6 +119,29 @@ vertex HighlightFragmentVertex highlight_node_vertex(uint vertexID [[vertex_id]]
     return out;
 }
 
+/// Crossings of drawing lines: a dot like a node's, at a model-relative position (3 floats per
+/// instance; drawings are never placed or moved).
+vertex HighlightFragmentVertex highlight_crossing_vertex(uint vertexID [[vertex_id]],
+                                                   uint instance [[instance_id]],
+                                                   const device packed_float3 *list [[buffer(MVBufferHighlightList)]],
+                                                   constant MVHighlightUniforms &h [[buffer(MVBufferHighlight)]],
+                                                   constant MVFrameUniforms &frame [[buffer(MVBufferFrame)]]) {
+    float3 placed = float3(list[h.first + instance]);
+    float4 p = frame.viewProjection * float4(placed, 1);
+    HighlightFragmentVertex out;
+    MVSetClip(out, placed);
+    const float2 corners[4] = { float2(-1, -1), float2(-1, 1), float2(1, -1), float2(1, 1) };
+    out.local = corners[vertexID];
+    if (p.w <= 0) {
+        out.position = float4(0, 0, -2, 1);
+        return out;
+    }
+    float2 halfSize = frame.lines.zw * 0.5;
+    p.xy += out.local * h.size / halfSize * p.w;
+    out.position = p;
+    return out;
+}
+
 fragment float4 highlight_fragment(HighlightFragment in [[stage_in]],
                                    constant MVHighlightUniforms &h [[buffer(MVBufferHighlight)]]) {
     return h.color;
@@ -128,7 +151,7 @@ fragment float4 highlight_node_fragment(HighlightFragment in [[stage_in]],
                                         constant MVHighlightUniforms &h [[buffer(MVBufferHighlight)]]) {
     float r = length(in.local);
     if (r > 1) discard_fragment();
-    // A white ring around the dot keeps it visible on any color.
-    float3 color = r > 0.72 ? float3(1) : h.color.rgb;
+    // The Measure tool's marker: the accent outside, white inside (visible on any color).
+    float3 color = r > 0.62 ? h.color.rgb : float3(1);
     return float4(color, h.color.a);
 }

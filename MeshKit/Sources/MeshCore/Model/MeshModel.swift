@@ -52,15 +52,19 @@ public struct VolumeMeshInfo: Sendable, Equatable {
     public let cellCount: Int
     /// Boundary faces as the file stores them (a quad is one face, drawn as two triangles).
     public let boundaryFaceCount: Int
-    /// Time steps in the file (Tecplot zones repeated over time); the first one is shown.
+    /// Time steps in the file or case (Tecplot zones repeated over time, a case's steps).
     public let timeStepCount: Int
+    /// The one shown: Tecplot's first, a case's last.
+    public let shownTimeStep: Int
 
-    public init(formatName: String, nodeCount: Int, cellCount: Int, boundaryFaceCount: Int, timeStepCount: Int = 1) {
+    public init(formatName: String, nodeCount: Int, cellCount: Int, boundaryFaceCount: Int, timeStepCount: Int = 1,
+                shownTimeStep: Int = 0) {
         self.formatName = formatName
         self.nodeCount = nodeCount
         self.cellCount = cellCount
         self.boundaryFaceCount = boundaryFaceCount
         self.timeStepCount = timeStepCount
+        self.shownTimeStep = shownTimeStep
     }
 }
 
@@ -83,11 +87,14 @@ public struct MeshPart: Sendable, Identifiable, Equatable {
     public let lineCount: Int
     /// The file's own color for the part (sRGB 0–1), like a DXF layer's; nil: `PartPalette`.
     public let fileColor: SIMD3<Float>?
-    /// Hidden when the file opens (a DXF layer that's off or frozen).
+    /// Hidden when the file opens (a DXF layer that's off or frozen, a STEP part hidden in the CAD program).
     public let startsHidden: Bool
+    /// 1 is opaque; a STEP part with a see-through color is drawn blended (Lessons §4).
+    public let opacity: Float
 
     public init(id: Int, name: String, triangleCount: Int, faceCount: Int? = nil, colorIndex: Int, bounds: BoundingBox = .empty,
-                assembly: Int? = nil, lineCount: Int = 0, fileColor: SIMD3<Float>? = nil, startsHidden: Bool = false) {
+                assembly: Int? = nil, lineCount: Int = 0, fileColor: SIMD3<Float>? = nil, startsHidden: Bool = false,
+                opacity: Float = 1) {
         self.id = id
         self.name = name
         self.triangleCount = triangleCount
@@ -98,6 +105,7 @@ public struct MeshPart: Sendable, Identifiable, Equatable {
         self.lineCount = lineCount
         self.fileColor = fileColor
         self.startsHidden = startsHidden
+        self.opacity = opacity
     }
 
     /// sRGB 0–1: the file's color, else the palette's.
@@ -119,7 +127,8 @@ public struct TriangleRun: Sendable, Equatable {
     }
 }
 
-/// A triangle surface as the GPU draws it (DESIGN.md §2.2–2.4). Immutable once built.
+/// A triangle surface as the GPU draws it (DESIGN.md §2.2–2.4). Immutable once built, but for a
+/// moving case's moving nodes and their normals, written in place between frames (`MotionGeometry`, §5.13).
 ///
 /// - `positions`: 3 Float per node, relative to `origin` (DESIGN.md §2.3).
 /// - Render vertices: `vertexNodes[v]` is the node of render vertex `v`, `normals` has 3 Float per
@@ -159,6 +168,8 @@ public final class MeshModel: Sendable {
     public let isDrawing: Bool
     /// Result files (Tecplot): where each solution variable sits in the file, not read yet. Nil otherwise.
     public let fields: SolutionFields?
+    /// Nastran files: grid and element IDs, parts' properties and materials (DESIGN.md §5.15). Nil otherwise.
+    public let nastran: NastranData?
 
     public init(origin: SIMD3<Double>, bounds: BoundingBox, positions: SharedArray<Float>,
                 vertexNodes: SharedArray<UInt32>, normals: SharedArray<Float>,
@@ -166,7 +177,7 @@ public final class MeshModel: Sendable {
                 triangleRuns: [TriangleRun], parts: [MeshPart], assemblies: [PartAssembly] = [],
                 cad: CADStructure? = nil, volumeInfo: VolumeMeshInfo? = nil, volumeCells: VolumeCellLoader? = nil,
                 lines: ModelLines? = nil, details: FileDetails? = nil, isDrawing: Bool = false,
-                pieceStarts: [Int] = [], fields: SolutionFields? = nil) {
+                pieceStarts: [Int] = [], fields: SolutionFields? = nil, nastran: NastranData? = nil) {
         self.origin = origin
         self.bounds = bounds
         self.positions = positions
@@ -185,6 +196,7 @@ public final class MeshModel: Sendable {
         self.details = details
         self.isDrawing = isDrawing
         self.fields = fields
+        self.nastran = nastran
     }
 
     /// The same model whose volume cells `read` gives, on first use, relative to `origin`.
@@ -197,18 +209,40 @@ public final class MeshModel: Sendable {
         copy(fields: .some(fields))
     }
 
+    /// The same model with a Nastran file's numbering and parts' properties.
+    public func withNastran(_ nastran: NastranData?) -> MeshModel {
+        copy(nastran: .some(nastran))
+    }
+
     /// The same model with what the file says beyond its geometry (its unit).
     public func withDetails(_ details: FileDetails?) -> MeshModel {
         copy(details: .some(details))
     }
 
-    private func copy(volumeCells: VolumeCellLoader?? = nil, details: FileDetails?? = nil,
-                      fields: SolutionFields?? = nil) -> MeshModel {
+    /// The same model with another origin: coordinates shown are `positions + origin`. Positions
+    /// stay as they are, so nothing is rebuilt.
+    public func withOrigin(_ origin: SIMD3<Double>) -> MeshModel {
+        copy(origin: origin)
+    }
+
+    /// The same model at other positions (a moving mesh's step, made off the main thread for a plot),
+    /// its volume cells those given.
+    public func withPositions(_ positions: SharedArray<Float>, volumeCells cells: VolumeCells?) -> MeshModel {
         MeshModel(origin: origin, bounds: bounds, positions: positions, vertexNodes: vertexNodes, normals: normals,
+                  indices: indices, triangleParts: triangleParts, triangleRuns: triangleRuns, parts: parts,
+                  assemblies: assemblies, cad: cad, volumeInfo: volumeInfo,
+                  volumeCells: cells.map { cells in VolumeCellLoader(origin: origin) { _ in cells } } ?? volumeCells,
+                  lines: lines, details: details, isDrawing: isDrawing, pieceStarts: pieceStarts, fields: fields,
+                  nastran: nastran)
+    }
+
+    private func copy(origin: SIMD3<Double>? = nil, volumeCells: VolumeCellLoader?? = nil, details: FileDetails?? = nil,
+                      fields: SolutionFields?? = nil, nastran: NastranData?? = nil) -> MeshModel {
+        MeshModel(origin: origin ?? self.origin, bounds: bounds, positions: positions, vertexNodes: vertexNodes, normals: normals,
                   indices: indices, triangleParts: triangleParts, triangleRuns: triangleRuns, parts: parts,
                   assemblies: assemblies, cad: cad, volumeInfo: volumeInfo, volumeCells: volumeCells ?? self.volumeCells,
                   lines: lines, details: details ?? self.details, isDrawing: isDrawing, pieceStarts: pieceStarts,
-                  fields: fields ?? self.fields)
+                  fields: fields ?? self.fields, nastran: nastran ?? self.nastran)
     }
 
     /// The unit the coordinates are in; nil when the file doesn't say (DESIGN.md §8.8).
@@ -222,6 +256,10 @@ public final class MeshModel: Sendable {
     /// Faces as the file stores them (a quad is one face); CAD models: their triangles.
     public var faceCount: Int { parts.reduce(0) { $0 + $1.faceCount } }
     public var lineCount: Int { lines?.count ?? 0 }
+
+    /// Only lines to show (a Nastran file of bars, rods, rigid elements): selected as a drawing's are
+    /// (parts, lines, nodes), there being no faces or cells to pick (DESIGN.md §5.15).
+    public var isLinesOnly: Bool { cad == nil && !isDrawing && triangleCount == 0 && lines != nil }
 
     /// Bounds in file coordinates (Double), for display and measurements.
     public var fileBounds: BoundingBox {

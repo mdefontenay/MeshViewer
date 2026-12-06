@@ -49,30 +49,35 @@ public enum MeasureResult: Equatable, Sendable {
 }
 
 /// Measurements as text, in file units: shown in the window's unit (`LengthDisplay`, converted
-/// here only), with decimals for about five significant digits at the model's size.
+/// here only), with decimals for about five significant digits at the model's size, never more
+/// than the decimal limit (`DecimalLimit`).
 public struct MeasureFormat: Sendable, Equatable {
     public var display: LengthDisplay
     /// Decimals of lengths, areas and volumes, in the shown unit.
     public var lengthDecimals: Int
     public var areaDecimals: Int
     public var volumeDecimals: Int
+    public var angleDecimals: Int
     public static let angleDecimals = 2
 
-    /// - Parameter modelSize: in file units.
-    public init(display: LengthDisplay = LengthDisplay(), modelSize: Double) {
+    /// - Parameters:
+    ///   - modelSize: in file units.
+    ///   - limit: the most decimals (`DecimalLimit`); nil: none.
+    public init(display: LengthDisplay = LengthDisplay(), modelSize: Double, limit: Int? = DecimalLimit.shared.digits) {
         self.display = display
         func decimals(_ size: Double) -> Int {
             guard size > 0, size.isFinite else { return 3 }
             return min(max(4 - Int(log10(size).rounded(.up)), 0), 9)
         }
         let size = display.length(modelSize)
-        lengthDecimals = decimals(size)
-        areaDecimals = decimals(size * size)
-        volumeDecimals = decimals(size * size * size)
+        lengthDecimals = DecimalLimit.capped(decimals(size), limit: limit)
+        areaDecimals = DecimalLimit.capped(decimals(size * size), limit: limit)
+        volumeDecimals = DecimalLimit.capped(decimals(size * size * size), limit: limit)
+        angleDecimals = DecimalLimit.capped(Self.angleDecimals, limit: limit)
     }
 
-    public init(model: MeshModel, display: LengthDisplay) {
-        self.init(display: display, modelSize: simd_length(model.bounds.size))
+    public init(model: MeshModel, display: LengthDisplay, limit: Int? = DecimalLimit.shared.digits) {
+        self.init(display: display, modelSize: simd_length(model.bounds.size), limit: limit)
     }
 
     public func length(_ value: Double) -> String {
@@ -88,7 +93,7 @@ public struct MeasureFormat: Sendable, Equatable {
     }
 
     public func angle(_ degrees: Double) -> String {
-        degrees.formatted(.number.precision(.fractionLength(Self.angleDecimals))) + "°"
+        degrees.formatted(.number.precision(.fractionLength(angleDecimals))) + "°"
     }
 
     /// The result's main value: what the 3D view's label shows.

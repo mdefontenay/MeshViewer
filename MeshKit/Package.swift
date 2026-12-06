@@ -22,16 +22,23 @@ let package = Package(
         .library(name: "MeshHDF5", targets: ["MeshHDF5"]),
         // CGNS files: boundary surfaces of unstructured zones, through MeshHDF5. DESIGN.md §5.5.
         .library(name: "MeshCGNS", targets: ["MeshCGNS"]),
+        // Small images of any file, headless, within a time and memory budget (Quick Look). DESIGN.md §6.
+        .library(name: "MeshPreview", targets: ["MeshPreview"]),
     ],
     targets: [
         // File readers, models, maths. No UI, no Metal.
         // Optimized in Debug too: unoptimized readers are ~25× slower, which makes the app
         // unusable with real files when run from Xcode (Lessons §10).
-        .target(name: "MeshCore", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        // zlib (the system's) unzips OpenFOAM's .gz files.
+        .target(name: "MeshCore", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))],
+                linkerSettings: [.linkedLibrary("z")]),
         // C header with the structs shared by Swift and the Metal shaders.
         .target(name: "MeshShaderTypes"),
         // Metal drawing and GPU compute. Shaders compile into Bundle.module's default.metallib.
-        .target(name: "MeshRender", dependencies: ["MeshCore", "MeshShaderTypes"]),
+        // Optimized in Debug too, like MeshCore: picking and snapping walk thousands of pixels
+        // per pointer move (Measure snap 13.4 → 8.6 ms unoptimized, Lessons §6).
+        .target(name: "MeshRender", dependencies: ["MeshCore", "MeshShaderTypes"],
+                swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         // OpenCASCADE: one dynamic framework.
         .binaryTarget(name: "OpenCASCADE", path: "../Vendor/OpenCASCADE.xcframework"),
         // Thin C++ wrapper with a small C API; Swift sees only the C header.
@@ -43,8 +50,10 @@ let package = Package(
                 .unsafeFlags(["-isystem", vendor + "/OpenCASCADE-headers"]),
                 .unsafeFlags(["-O2"], .when(configuration: .debug)),
             ]),
-        // STEP reader: OpenCASCADE's triangles into a MeshModel.
-        .target(name: "MeshCAD", dependencies: ["MeshCore", "MeshCADBridge"]),
+        // STEP reader: OpenCASCADE's triangles into a MeshModel. Optimized in Debug too, like
+        // MeshCore: it walks every node and triangle.
+        .target(name: "MeshCAD", dependencies: ["MeshCore", "MeshCADBridge"],
+                swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         // HDF5: static C library (thread-safe build), Swift module CHDF5 from its module map.
         .binaryTarget(name: "HDF5", path: "../Vendor/HDF5.xcframework"),
         // Swift wrapper over HDF5: files, groups, attributes, datasets read into shared arrays.
@@ -52,8 +61,12 @@ let package = Package(
         // CGNS reader. Optimized in Debug too, like MeshCore: it walks every boundary face.
         .target(name: "MeshCGNS", dependencies: ["MeshCore", "MeshHDF5"],
                 swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        // Previews: a file's image read and drawn within a budget, no window (Quick Look, DESIGN.md §6).
+        // Optimized in Debug too, like MeshCore: it samples every triangle of heavy STL files.
+        .target(name: "MeshPreview", dependencies: ["MeshCore", "MeshRender", "MeshCAD", "MeshCGNS"],
+                swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         // SwiftUI: document, window, sidebar, viewport, inspector.
-        .target(name: "MeshUI", dependencies: ["MeshCore", "MeshRender", "MeshCAD", "MeshHDF5", "MeshCGNS"]),
+        .target(name: "MeshUI", dependencies: ["MeshCore", "MeshRender", "MeshCAD", "MeshHDF5", "MeshCGNS", "MeshPreview"]),
         // Generators for large test files, shared by the test targets.
         .target(name: "MeshTestSupport", dependencies: ["MeshCore"], path: "Tests/MeshTestSupport"),
         .testTarget(name: "MeshCoreTests", dependencies: ["MeshCore", "MeshTestSupport"]),
@@ -67,6 +80,7 @@ let package = Package(
             cxxSettings: [.unsafeFlags(["-isystem", vendor + "/OpenCASCADE-headers"])]),
         .testTarget(name: "MeshHDF5Tests", dependencies: ["MeshHDF5", "MeshCore", "HDF5"]),
         .testTarget(name: "MeshCGNSTests", dependencies: ["MeshCGNS", "MeshHDF5", "MeshCore", "HDF5", "MeshTestSupport"]),
+        .testTarget(name: "MeshPreviewTests", dependencies: ["MeshPreview", "MeshCore", "MeshRender", "MeshCADTestSupport", "MeshTestSupport"]),
         .testTarget(name: "MeshCADTests", dependencies: ["MeshCAD", "MeshCADTestSupport", "MeshTestSupport"]),
     ],
     swiftLanguageModes: [.v6],

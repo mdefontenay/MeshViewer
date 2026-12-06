@@ -70,6 +70,15 @@ actual_commit="$(git -C "$SOURCE" rev-parse HEAD)"
 [[ "$actual_commit" == "$OCCT_COMMIT" ]] ||
     fail "OpenCASCADE $OCCT_TAG is at commit $actual_commit, expected $OCCT_COMMIT. Delete $SOURCE to fetch it again."
 
+# Our speed patches (Vendor/patches, Lessons §3), on clean sources every time so the build is
+# always the tag plus exactly these: one allocator per thread (parallel repairs and meshing
+# stalled on its reference count), edge points from malloc (meshing waited on a mutex), the
+# mesher's polygon walk in arrays (a quadratic search over linked lists). Same triangles.
+quietly git -C "$SOURCE" checkout --quiet -- .
+for patch in "$VENDOR"/patches/occt-*.patch(N); do
+    git -C "$SOURCE" apply "$patch" 2>>"$LOG" || fail "Patch ${patch:t} doesn't apply to OpenCASCADE $OCCT_TAG."
+done
+
 # 2. Static libraries, release build.
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 quietly cmake -S "$SOURCE" -B "$BUILD" -G Ninja -Wno-dev \

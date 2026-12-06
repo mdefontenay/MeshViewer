@@ -179,11 +179,7 @@ struct CGNSCellTests {
 
     /// The real files in TestFiles/: open (as before), then the first read of the cells.
     @Test(.speed) func oneraM6Full() throws {
-        let url = CGNSFileMeasurements.folder.appending(path: "onera_m6_full.cgns")
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            Issue.record("TestFiles/onera_m6_full.cgns is missing: not measured.")
-            return
-        }
+        guard let url = TestFiles.require("onera_m6_full.cgns") else { return }
         let (model, cells) = try CellMeasurement.measure("onera_m6_full.cgns") { try CGNSReader.read(url) }
         #expect(cells.cellCount == model.volumeInfo?.cellCount)
         #expect(cells.nodeCount == model.volumeInfo?.nodeCount)
@@ -192,11 +188,7 @@ struct CGNSCellTests {
 
     /// A surface mesh whose base says 3D: its "cells" are its faces, so it has no volume cells.
     @Test func oneraM6() throws {
-        let url = CGNSFileMeasurements.folder.appending(path: "onera_m6.cgns")
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            Issue.record("TestFiles/onera_m6.cgns is missing: not tested.")
-            return
-        }
+        guard let url = TestFiles.require("onera_m6.cgns") else { return }
         #expect(try CGNSReader.read(url).volumeCells == nil)
     }
 }

@@ -1,0 +1,21 @@
+--- a/src/FoundationClasses/TKernel/NCollection/NCollection_BaseAllocator.cxx
++++ b/src/FoundationClasses/TKernel/NCollection/NCollection_BaseAllocator.cxx
+@@ -42,9 +42,14 @@
+ //=======================================================================
+ const occ::handle<NCollection_BaseAllocator>& NCollection_BaseAllocator::CommonBaseAllocator()
+ {
+-  // Intentionally never destroyed: collection statics in other toolkits may
+-  // free their nodes through this allocator during process finalization.
+-  static occ::handle<NCollection_BaseAllocator>* THE_SINGLETON_ALLOC =
++  // Mesh Viewer: one allocator per thread. Every collection made without an allocator copies
++  // this handle, so with a single allocator all threads incremented and decremented the same
++  // reference count and parallel shape healing and meshing stalled on that one cache line. The
++  // allocator has no state (it calls Standard::Allocate and Standard::Free), so a collection may
++  // free its nodes from any thread; collections that see different allocators copy nodes
++  // instead of splicing them. Intentionally never destroyed: collection statics in other
++  // toolkits may free their nodes through it during process finalization.
++  static thread_local occ::handle<NCollection_BaseAllocator>* THE_THREAD_ALLOC =
+     new occ::handle<NCollection_BaseAllocator>(new NCollection_BaseAllocator);
+-  return *THE_SINGLETON_ALLOC;
++  return *THE_THREAD_ALLOC;
+ }

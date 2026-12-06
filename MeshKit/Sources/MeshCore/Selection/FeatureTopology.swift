@@ -161,80 +161,85 @@ public final class FeatureTopology: Sendable {
     private static func chains(_ model: MeshModel, _ edges: FeatureEdges)
         -> (SharedArray<UInt32>, SharedArray<UInt32>, [Int], [Int], SharedArray<UInt64>) {
         let cosCorner = cos(cornerAngle)
-        let nodes = edges.nodes.pointer, positions = model.positions.pointer
-        func position(_ n: UInt32) -> SIMD3<Float> {
-            let p = positions + Int(n) * 3
-            return SIMD3(p[0], p[1], p[2])
-        }
-        func other(_ s: Int, _ node: UInt32) -> UInt32 { nodes[2 * s] == node ? nodes[2 * s + 1] : nodes[2 * s] }
         // Per node (reset after each part): segments at it (the first two), and whether it's a
         // corner (0 not known yet, 1 no, 2 yes). Flat arrays, no hashing: linear in the segments.
         let nodeCount = model.nodeCount, total = edges.count
-        let degree = SharedArray<UInt8>(count: nodeCount)
-        let firstSegment = SharedArray<Int32>(count: nodeCount), secondSegment = SharedArray<Int32>(count: nodeCount)
-        let cornerState = SharedArray<UInt8>(count: nodeCount)
-        let visited = SharedArray<Bool>(count: total)
-        let bits = SharedArray<UInt64>(count: (nodeCount + 63) / 64)
-        func isCorner(_ n: UInt32) -> Bool {
-            let i = Int(n)
-            if cornerState[i] == 0 {
-                var corner = degree[i] != 2
-                if !corner {
-                    let p = position(n)
-                    let d1 = simd_normalize(position(other(Int(firstSegment[i]), n)) - p)
-                    let d2 = simd_normalize(position(other(Int(secondSegment[i]), n)) - p)
-                    corner = Double(simd_dot(-d1, d2)) < cosCorner // turns more than the corner angle
-                }
-                cornerState[i] = corner ? 2 : 1
-                if corner { bits[i >> 6] |= 1 << UInt64(i & 63) }
-            }
-            return cornerState[i] == 2
-        }
-
-        let segmentChains = SharedArray<UInt32>(count: total), chainSegments = SharedArray<UInt32>(count: total)
+        let degreeArray = SharedArray<UInt8>(count: nodeCount), cornerArray = SharedArray<UInt8>(count: nodeCount)
+        let firstArray = SharedArray<Int32>(count: nodeCount), secondArray = SharedArray<Int32>(count: nodeCount)
+        let visitedArray = SharedArray<Bool>(count: total)
+        let bitsArray = SharedArray<UInt64>(count: (nodeCount + 63) / 64)
+        let chainsArray = SharedArray<UInt32>(count: total), orderArray = SharedArray<UInt32>(count: total)
         var chainStarts = [0], partFirstChain: [Int] = []
-        var cursor = 0
-        func walk(from start: UInt32, along first: Int) {
-            let id = UInt32(chainStarts.count - 1)
-            var node = start, s = first
-            while !visited[s] {
-                visited[s] = true
-                segmentChains[s] = id
-                chainSegments[cursor] = UInt32(s)
-                cursor += 1
-                node = other(s, node)
-                guard !isCorner(node) else { break }
-                let a = Int(firstSegment[Int(node)]), b = Int(secondSegment[Int(node)])
-                s = a == s ? b : a
+        // Raw pointers for the whole walk: one random access each, no class or closure in the
+        // loop (10 M triangles: 1.10 → 0.46 s, Lessons §6). The arrays live until the end.
+        withExtendedLifetime((model.positions, edges.nodes, degreeArray, cornerArray, firstArray, secondArray, visitedArray)) {
+            let nodes = edges.nodes.pointer, positions = model.positions.pointer
+            let degree = degreeArray.pointer, cornerState = cornerArray.pointer
+            let firstSegment = firstArray.pointer, secondSegment = secondArray.pointer
+            let visited = visitedArray.pointer, bits = bitsArray.pointer
+            let segmentChains = chainsArray.pointer, chainSegments = orderArray.pointer
+            @inline(__always) func position(_ n: UInt32) -> SIMD3<Float> {
+                let p = positions + Int(n) * 3
+                return SIMD3(p[0], p[1], p[2])
             }
-            chainStarts.append(cursor)
-        }
-        for range in edges.partRanges {
-            partFirstChain.append(chainStarts.count - 1)
-            func touch(_ i: Int, _ s: Int) {
-                if degree[i] == 0 { firstSegment[i] = Int32(s) } else if degree[i] == 1 { secondSegment[i] = Int32(s) }
-                if degree[i] < 255 { degree[i] += 1 }
+            @inline(__always) func other(_ s: Int, _ node: UInt32) -> UInt32 {
+                nodes[2 * s] == node ? nodes[2 * s + 1] : nodes[2 * s]
             }
-            for s in range {
-                touch(Int(nodes[2 * s]), s)
-                touch(Int(nodes[2 * s + 1]), s)
-            }
-            // Chains start at corners; what's left are closed loops.
-            for s in range where !visited[s] {
-                if isCorner(nodes[2 * s]) {
-                    walk(from: nodes[2 * s], along: s)
-                } else if isCorner(nodes[2 * s + 1]) {
-                    walk(from: nodes[2 * s + 1], along: s)
+            @inline(__always) func isCorner(_ n: UInt32) -> Bool {
+                let i = Int(n)
+                if cornerState[i] == 0 {
+                    var corner = degree[i] != 2
+                    if !corner {
+                        let p = position(n)
+                        let d1 = simd_normalize(position(other(Int(firstSegment[i]), n)) - p)
+                        let d2 = simd_normalize(position(other(Int(secondSegment[i]), n)) - p)
+                        corner = Double(simd_dot(-d1, d2)) < cosCorner // turns more than the corner angle
+                    }
+                    cornerState[i] = corner ? 2 : 1
+                    if corner { bits[i >> 6] |= 1 << UInt64(i & 63) }
                 }
+                return cornerState[i] == 2
             }
-            for s in range where !visited[s] { walk(from: nodes[2 * s], along: s) }
-            for k in (2 * range.lowerBound)..<(2 * range.upperBound) {
-                degree[Int(nodes[k])] = 0
-                cornerState[Int(nodes[k])] = 0
+            var cursor = 0
+            func walk(from start: UInt32, along first: Int) {
+                let id = UInt32(chainStarts.count - 1)
+                var node = start, s = first
+                while !visited[s] {
+                    visited[s] = true
+                    segmentChains[s] = id
+                    chainSegments[cursor] = UInt32(s)
+                    cursor += 1
+                    node = other(s, node)
+                    guard !isCorner(node) else { break }
+                    let a = Int(firstSegment[Int(node)]), b = Int(secondSegment[Int(node)])
+                    s = a == s ? b : a
+                }
+                chainStarts.append(cursor)
+            }
+            for range in edges.partRanges {
+                partFirstChain.append(chainStarts.count - 1)
+                for k in (2 * range.lowerBound)..<(2 * range.upperBound) {
+                    let i = Int(nodes[k]), s = Int32(k >> 1)
+                    if degree[i] == 0 { firstSegment[i] = s } else if degree[i] == 1 { secondSegment[i] = s }
+                    if degree[i] < 255 { degree[i] += 1 }
+                }
+                // Chains start at corners; what's left are closed loops.
+                for s in range where !visited[s] {
+                    if isCorner(nodes[2 * s]) {
+                        walk(from: nodes[2 * s], along: s)
+                    } else if isCorner(nodes[2 * s + 1]) {
+                        walk(from: nodes[2 * s + 1], along: s)
+                    }
+                }
+                for s in range where !visited[s] { walk(from: nodes[2 * s], along: s) }
+                for k in (2 * range.lowerBound)..<(2 * range.upperBound) {
+                    degree[Int(nodes[k])] = 0
+                    cornerState[Int(nodes[k])] = 0
+                }
             }
         }
         partFirstChain.append(chainStarts.count - 1)
-        return (segmentChains, chainSegments, chainStarts, partFirstChain, bits)
+        return (chainsArray, orderArray, chainStarts, partFirstChain, bitsArray)
     }
 
     private static func lookup(_ edges: FeatureEdges) -> SharedArray<UInt32> {

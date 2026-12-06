@@ -8,13 +8,20 @@ public struct ModelLines: Sendable {
     public let parts: SharedArray<UInt32>
     /// Segments of each part (one entry per model part, empty for parts without lines).
     public let partRanges: [Range<Int>]
+    /// Segments drawn thinner (Nastran rigid elements and MPCs, DESIGN.md §5.15).
+    public let thin: Range<Int>
+    /// Segments that are points, both ends on one node (Nastran CONM2): drawn as round markers.
+    public let points: Range<Int>
 
     public var count: Int { parts.count }
 
-    public init(nodes: SharedArray<UInt32>, parts: SharedArray<UInt32>, partRanges: [Range<Int>]) {
+    public init(nodes: SharedArray<UInt32>, parts: SharedArray<UInt32>, partRanges: [Range<Int>], thin: Range<Int> = 0..<0,
+                points: Range<Int> = 0..<0) {
         self.nodes = nodes
         self.parts = parts
         self.partRanges = partRanges
+        self.thin = thin
+        self.points = points
     }
 }
 
@@ -39,11 +46,18 @@ public struct FileDetails: Sendable, Equatable {
     public var madeIn: LengthUnit?
     /// By type, most frequent first.
     public var skipped: [Skipped]
+    /// A case folder: what its loader found (the sidebar's Case group).
+    public var caseSummary: CaseSummary?
+    /// What was read anyway despite a problem, as sentences ("“wing.inc” wasn’t found.").
+    public var warnings: [String]
 
-    public init(unit: LengthUnit? = nil, madeIn: LengthUnit? = nil, skipped: [Skipped] = []) {
+    public init(unit: LengthUnit? = nil, madeIn: LengthUnit? = nil, skipped: [Skipped] = [], caseSummary: CaseSummary? = nil,
+                warnings: [String] = []) {
         self.unit = unit
         self.madeIn = madeIn
         self.skipped = skipped
+        self.caseSummary = caseSummary
+        self.warnings = warnings
     }
 
     public var skippedCount: Int { skipped.reduce(0) { $0 + $1.count } }

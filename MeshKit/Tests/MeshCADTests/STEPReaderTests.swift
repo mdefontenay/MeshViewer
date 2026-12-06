@@ -21,7 +21,8 @@ enum CADFixtures {
     private static let files: [String: URL] = {
         var files: [String: URL] = [:]
         for (name, write) in [("two-boxes.step", MCADTestWriteTwoBoxes), ("cylinder.step", MCADTestWriteCylinder),
-                              ("two-copies.step", MCADTestWriteTwoCopies)] as [(String, (UnsafePointer<CChar>) -> Bool)] {
+                              ("two-copies.step", MCADTestWriteTwoCopies), ("styled.step", MCADTestWriteStyled),
+                              ("mass-parts.step", MCADTestWriteMassParts)] as [(String, (UnsafePointer<CChar>) -> Bool)] {
             let url = directory.appending(path: name)
             if url.path.withCString(write) { files[name] = url }
         }
@@ -113,6 +114,34 @@ extension CADTests {
         }
     }
 
+    /// The side is a full band, meshed from the caps' circle points (Lessons §3): the same
+    /// triangles as OpenCASCADE's at every level, within the deflection, no gap.
+    @Test(arguments: MeshingLevel.allCases)
+    func cylinderSideIsAStripLikeOpenCASCADEs(_ level: MeshingLevel) async throws {
+        let (strips, _) = try await CADFile.open(Self.cylinder(), defaultName: "cylinder", level: level)
+        let (plain, _) = try await CADFile.open(Self.cylinder(), defaultName: "cylinder", level: .veryCoarse)
+        plain.setCylinderStrips(false)
+        let reference = try await plain.mesh(level)
+        let model = try await strips.mesh(level)
+        let check = strips.meshCheck
+        #expect(check.cylinderStrips == 1)
+        #expect(model.triangleCount == reference.triangleCount)
+        #expect(check.maxStripGap == 0)
+        #expect(check.maxDeviation <= check.deflection)
+        #expect(check.shareOverDeflection == 0)
+        // Normals: along z on the caps, radial on the side.
+        for t in 0..<model.triangleCount {
+            for k in 0..<3 {
+                let v = Int(model.indices[3 * t + k]), node = Int(model.vertexNodes[v])
+                let n = SIMD3<Double>(Double(model.normals[3 * v]), Double(model.normals[3 * v + 1]), Double(model.normals[3 * v + 2]))
+                let p = model.filePosition(ofNode: node)
+                if abs(n.z) < 0.5 {
+                    #expect(abs(simd_dot(simd_normalize(n), simd_normalize(SIMD3(p.x, p.y, 0)))) > 1 - 1e-6)
+                }
+            }
+        }
+    }
+
     @Test func copiesShareOneShape() async throws {
         let model = try await STEPReader.read(Self.twoCopies(), defaultName: "two-copies")
         let cad = try #require(model.cad)
@@ -146,6 +175,18 @@ extension CADTests {
         let copies = try await CADFile.open(Self.twoCopies(), defaultName: "two-copies")
         let copyVolumes = try await copies.file.partVolumes(copies.model)
         #expect(copyVolumes.map { abs(($0 ?? 0) - 1000) < 1e-6 } == [true, true])
+    }
+
+    /// Contour's Surface Area (and the parts list's) on STEP: each part its shape's triangles,
+    /// a placed copy as much as the original (CAD models have no triangle runs).
+    @Test func partSurfaceAreas() async throws {
+        let boxes = try await STEPReader.read(Self.twoBoxes(), defaultName: "two-boxes")
+        let field = GeometryField.partSize.compute(boxes)
+        #expect(field.location == .parts)
+        #expect(abs(Double(field.value(at: 0) ?? 0) - 2200) < 1e-3) // 10 × 20 × 30
+        #expect(abs(Double(field.value(at: 1) ?? 0) - 150) < 1e-3)  // 5 × 5 × 5
+        let copies = try await STEPReader.read(Self.twoCopies(), defaultName: "two-copies")
+        #expect(GeometryField.partAreas(copies).map { abs($0 - 600) < 1e-3 } == [true, true])
     }
 
     /// The Measure tool's face areas on STEP: exact, from the surfaces, not from the triangles;
@@ -183,6 +224,18 @@ extension CADTests {
             #expect(model.cad?.faceCount == medium.cad?.faceCount)
             #expect(model.fileBounds.min.z == 0 && model.fileBounds.max.z == 10)
         }
+    }
+
+    /// Files of solids are repaired in parallel after translation (DESIGN.md §5.3), and that
+    /// gives exactly the model OpenCASCADE's own repairs during translation give.
+    @Test(arguments: ["two-boxes.step", "cylinder.step", "two-copies.step"])
+    func parallelRepairGivesTheSameModel(_ name: String) async throws {
+        let url = try CADFixtures.file(name)
+        let (file, parallel) = try await CADFile.open(url, defaultName: name, level: .medium, parallelRepair: true) { _ in }
+        #expect(file.repairedInParallel)
+        let (serialFile, serial) = try await CADFile.open(url, defaultName: name, level: .medium, parallelRepair: false) { _ in }
+        #expect(!serialFile.repairedInParallel)
+        expectSameModel(parallel, serial)
     }
 
     @Test func progressRisesToOne() async throws {

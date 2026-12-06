@@ -91,13 +91,16 @@ enum CADModelBuilder {
             let name = String(cString: MCADPartName(document, part))
             return name.isEmpty ? defaultName : name
         }
+        let extrasBuilder = CADExtrasBuilder(document, partCount: partCount)
         let parts = (0..<partCount).map { part in
             let box = fileBounds[part]
             let assembly = MCADPartAssembly(document, part)
+            let look = extrasBuilder.look(ofPart: part)
             return MeshPart(id: part, name: names[part], triangleCount: shapes[partShapes[part]].triangles.count,
                             colorIndex: part,
                             bounds: box.isEmpty ? .empty : BoundingBox(min: box.min - origin, max: box.max - origin),
-                            assembly: assembly == MCADNoAssembly ? nil : Int(assembly))
+                            assembly: assembly == MCADNoAssembly ? nil : Int(assembly),
+                            fileColor: look.color, startsHidden: look.hidden, opacity: look.opacity)
         }
         let assemblies = (0..<counts.assemblies).map { a in
             let parent = MCADAssemblyParent(document, a)
@@ -115,7 +118,8 @@ enum CADModelBuilder {
         let faceFirstTriangle = faceFirst.map(Int.init)
         let cad = CADStructure(shapes: shapes, partShapes: partShapes, partTransforms: partTransforms,
                                triangleFaces: triangleFaces, faceFirstTriangle: faceFirstTriangle,
-                               borderNodes: borderNodes, borderFaces: borderFaces)
+                               borderNodes: borderNodes, borderFaces: borderFaces,
+                               extras: extrasBuilder.extras(shapes: shapes))
         return MeshModel(
             origin: origin, bounds: BoundingBox(min: all.min - origin, max: all.max - origin),
             positions: positions, vertexNodes: vertexNodes, normals: normals, indices: indices,

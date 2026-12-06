@@ -22,3 +22,10 @@ Vendor/OpenCASCADE-headers/
 *.trace
 TestData/Large/
 TestFiles/
+
+# Extras
+OLD CHATLOGS.md
+/Archive/
+/TestFiles/
+/OLD CHATLOGS.md
+/ChatLogs/

@@ -43,9 +43,13 @@ public struct CADStructure: Sendable {
 
     public static let noFace = UInt32.max
 
+    /// What the file holds beyond the geometry; nil when it wasn't read (previews) or isn't STEP.
+    public var extras: CADExtras?
+
     public init(shapes: [Shape], partShapes: [Int], partTransforms: [simd_double4x4],
                 triangleFaces: SharedArray<UInt32>, faceFirstTriangle: [Int],
-                borderNodes: SharedArray<UInt32>, borderFaces: SharedArray<UInt32>) {
+                borderNodes: SharedArray<UInt32>, borderFaces: SharedArray<UInt32>, extras: CADExtras? = nil) {
+        self.extras = extras
         self.shapes = shapes
         self.partShapes = partShapes
         self.partTransforms = partTransforms

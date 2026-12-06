@@ -101,6 +101,12 @@ public final class VolumeCells: Sendable {
         self.typeCounts = typeCounts
     }
 
+    /// The same cells at other positions (shared connectivity).
+    public func withPositions(_ positions: SharedArray<Float>) -> VolumeCells {
+        VolumeCells(positions: positions, types: types, offsets: offsets, nodes: nodes, polyhedronFaces: polyhedronFaces,
+                    zoneNames: zoneNames, runs: runs, typeCounts: typeCounts)
+    }
+
     public var cellCount: Int { types.count }
     public var nodeCount: Int { positions.count / 3 }
 

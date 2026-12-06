@@ -45,8 +45,27 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
     case binaryTecplot
     case tecplotSolutionOnly
     case invalidTecplot(String)
+    /// OpenFOAM cases.
+    case notOpenFOAMCase
+    case invalidOpenFOAM(String)
+    /// VTK files (DESIGN.md §5.14): a sentence naming what's wrong ("“a.vtu” ends inside its points.").
+    case invalidVTK(String)
+    /// VTK files: something valid Mesh Viewer doesn't read (a structured grid, a compressor), named.
+    case unsupportedVTK(String)
+    /// Nastran bulk data (DESIGN.md §5.15).
+    case invalidNastran(String)
+    /// No element Mesh Viewer draws; the element cards skipped as "CFAST 36, CGAP 2".
+    case emptyNastran(skipped: String)
     /// Nothing drawable; the skipped items as "SPLINE 12, TEXT 3".
     case emptyDrawing(skipped: String)
+    /// Cases (DESIGN.md §5.11): a field asked for that the file or case hasn't.
+    case fieldUnavailable
+    /// A folder no case loader recognizes, and no files were chosen for it.
+    case notACase
+    /// Files chosen by hand: one doesn't have the first one's mesh (its name).
+    case frameMeshDiffers(String)
+    /// Files chosen by hand: none could be read, or none has results.
+    case noFrames
 
     public var errorDescription: String? {
         switch self {
@@ -112,6 +131,12 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
             skipped.isEmpty
                 ? String(localized: "The drawing has nothing Mesh Viewer can show: no faces, meshes or lines.")
                 : String(localized: "The drawing has nothing Mesh Viewer can show: no faces, meshes or lines. Skipped: \(skipped).")
+        case .invalidNastran(let detail):
+            String(localized: "The file isn’t a valid Nastran bulk data file: \(detail)")
+        case .emptyNastran(let skipped):
+            skipped.isEmpty
+                ? String(localized: "The Nastran file has no elements Mesh Viewer can show.")
+                : String(localized: "The Nastran file has no elements Mesh Viewer can show. Skipped: \(skipped).")
         case .notTecplot:
             String(localized: "This file isn’t a Tecplot file: it doesn’t start with a title, a variable list or a zone.")
         case .binaryTecplot:
@@ -120,6 +145,22 @@ public enum MeshReadError: Error, Equatable, LocalizedError {
             String(localized: "This Tecplot file has solution values only, no grid. Open the grid file it belongs to.")
         case .invalidTecplot(let detail):
             String(localized: "The file isn’t a valid Tecplot file: \(detail)")
+        case .fieldUnavailable:
+            String(localized: "This field can’t be shown.")
+        case .notACase:
+            String(localized: "Mesh Viewer doesn’t recognize this folder as a simulation case.")
+        case .frameMeshDiffers(let name):
+            String(localized: "“\(name)” doesn’t have the same mesh as the first file of the case.")
+        case .noFrames:
+            String(localized: "None of the chosen files has results to show.")
+        case .notOpenFOAMCase:
+            String(localized: "This folder isn’t an OpenFOAM case: it has no constant/polyMesh folder, in itself or in processor folders.")
+        case .invalidOpenFOAM(let detail):
+            String(localized: "The case can’t be read: \(detail)")
+        case .invalidVTK(let detail):
+            String(localized: "The VTK file can’t be read: \(detail)")
+        case .unsupportedVTK(let detail):
+            String(localized: "Mesh Viewer can’t read this VTK file yet: \(detail)")
         case .incompleteFile(let expected, let actual):
             String(localized: "The file is incomplete: its header announces \(expected.formatted()) bytes, but the file has \(actual.formatted()).")
         }

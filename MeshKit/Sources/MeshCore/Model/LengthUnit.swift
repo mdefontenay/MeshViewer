@@ -68,6 +68,24 @@ public enum LengthUnit: String, CaseIterable, Sendable, Hashable {
         self = unit
     }
 
+    /// A unit written out in a note ("inches", "Millimeter"): the full name only, in either spelling,
+    /// singular or plural. Abbreviations ("in", "m", "mm") are too common as other words.
+    public init?(plainName word: String) {
+        let key = word.lowercased()
+        let units: [String: LengthUnit] = [
+            "micrometer": .micrometer, "micrometre": .micrometer, "micron": .micrometer,
+            "millimeter": .millimeter, "millimetre": .millimeter,
+            "centimeter": .centimeter, "centimetre": .centimeter,
+            "meter": .meter, "metre": .meter,
+            "kilometer": .kilometer, "kilometre": .kilometer,
+            "inch": .inch, "inches": .inch,
+            "foot": .foot, "feet": .foot,
+            "yard": .yard, "mile": .mile,
+        ]
+        guard let unit = units[key] ?? (key.hasSuffix("s") ? units[String(key.dropLast())] : nil) else { return nil }
+        self = unit
+    }
+
     /// A unit as files name it: CGNS ("Millimeter", "Foot"), STEP as OpenCASCADE reports it
     /// ("mm", "INCH"). Case, spaces and dots don't matter; nil if unknown ("Null", "UserDefined").
     public init?(named name: String) {
@@ -90,6 +108,17 @@ public enum LengthUnit: String, CaseIterable, Sendable, Hashable {
     }
 }
 
+/// A length unit made by the user (DESIGN.md §8.8): its symbol and how many meters one is.
+public struct CustomLength: Sendable, Hashable {
+    public let symbol: String
+    public let meters: Double
+
+    public init(symbol: String, meters: Double) {
+        self.symbol = symbol
+        self.meters = meters
+    }
+}
+
 /// How a window shows lengths: the unit the file's numbers are in and the one chosen to show
 /// them in. Display only: the data never change (DESIGN.md §8.8). With either unit unknown
 /// (nil), numbers are shown as they are: for a file without a unit, choosing one means "these
@@ -97,18 +126,42 @@ public enum LengthUnit: String, CaseIterable, Sendable, Hashable {
 public struct LengthDisplay: Sendable, Equatable {
     /// What the coordinates are in; nil when the file doesn't say.
     public var fileUnit: LengthUnit?
-    /// What lengths are shown in; nil: No Unit.
+    /// What lengths are shown in; nil: No Unit (or a custom unit).
     public var unit: LengthUnit?
+    /// A custom unit shown instead of `unit` (which is then nil).
+    public var custom: CustomLength?
+    /// A custom unit the file's numbers are in (Settings ▸ File), instead of `fileUnit` (then nil).
+    public var fileCustom: CustomLength?
 
-    public init(fileUnit: LengthUnit? = nil, unit: LengthUnit? = nil) {
-        self.fileUnit = fileUnit
-        self.unit = unit
+    public init(fileUnit: LengthUnit? = nil, unit: LengthUnit? = nil, custom: CustomLength? = nil,
+                fileCustom: CustomLength? = nil) {
+        self.fileUnit = fileCustom == nil ? fileUnit : nil
+        self.unit = custom == nil ? unit : nil
+        self.custom = custom
+        self.fileCustom = fileCustom
     }
+
+    /// One file length in meters; nil when the file's numbers have no unit.
+    public var fileMeters: Double? { fileCustom?.meters ?? fileUnit?.meters }
+    /// The file's unit's symbol ("mm"), for gradients per unit of length.
+    public var fileSymbol: String? { fileCustom?.symbol ?? fileUnit?.symbol }
 
     /// Shown length per file length.
     public var scale: Double {
-        guard let fileUnit, let unit else { return 1 }
-        return fileUnit.meters / unit.meters
+        guard let file = fileMeters, let shown = custom?.meters ?? unit?.meters, shown > 0 else { return 1 }
+        return file / shown
+    }
+
+    /// The file's length unit as a field unit (Geometry X, Y, Z); nil without one.
+    public var fileFieldUnit: FieldUnit? {
+        if let fileCustom, let meter = FieldUnit.named("m") { return FieldUnit.custom(fileCustom.symbol, factor: fileCustom.meters, of: meter) }
+        return fileUnit.flatMap { FieldUnit.named($0.symbol) }
+    }
+
+    /// The unit lengths are shown in as a field unit (a contour's Deformation); nil with No Unit.
+    public var shownFieldUnit: FieldUnit? {
+        if let custom, let meter = FieldUnit.named("m") { return FieldUnit.custom(custom.symbol, factor: custom.meters, of: meter) }
+        return unit.flatMap { FieldUnit.named($0.symbol) }
     }
 
     public func length(_ value: Double) -> Double { value * scale }
@@ -121,7 +174,7 @@ public struct LengthDisplay: Sendable, Equatable {
 
     /// "mm", "mm²" (power 2), "mm³" (power 3); nil with No Unit.
     public func symbol(power: Int = 1) -> String? {
-        unit.map { $0.symbol + (power == 2 ? "²" : power == 3 ? "³" : "") }
+        (custom?.symbol ?? unit?.symbol).map { $0 + (power == 2 ? "²" : power == 3 ? "³" : "") }
     }
 
     /// "12.5 mm" (a no-break space before the unit), or the number alone with No Unit.

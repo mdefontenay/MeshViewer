@@ -37,7 +37,7 @@ struct ViewportView: NSViewRepresentable {
     }
 }
 
-/// Mouse and trackpad: click selects (or picks a Measure point), drag orbits, Shift-drag or right-drag pans, right-click
+/// Mouse and trackpad: click goes to the active tool (`ViewportTool`), drag orbits, Shift-drag or right-drag pans, right-click
 /// opens the part menu; scroll, pinch and the wheel zoom toward the pointer (Lessons §5).
 final class ViewportMetalView: MTKView {
     var renderer: MeshRenderer?
@@ -53,12 +53,16 @@ final class ViewportMetalView: MTKView {
     /// A press that moves less than this is a click, not a drag.
     static let clickTolerance = 3.0
 
-    /// A drag that started on the section plane's border moves the plane (⌥: tilts it).
-    private var sectionDrag: (section: Int, slot: Int, last: NSPoint, tilting: Bool, moved: Bool)?
-    /// A drag that started on a Measure point moves it.
-    private var measureDrag: (start: NSPoint, moved: Bool)?
-    /// Over a Measure point that can be dragged (an open hand).
-    private var overMeasurePoint = false
+    /// What a press on a handle drags: a Measure point, or a section plane's border (⌥: tilts it).
+    private enum Handle {
+        case measurePoint
+        case probe
+        case sectionPlane(section: Int, slot: Int, last: NSPoint, tilting: Bool)
+
+        var isMeasurePoint: Bool { if case .measurePoint = self { true } else { false } }
+    }
+    /// A press on a handle drags it (closed hand); one that doesn't move is a click.
+    private var handleDrag: (handle: Handle, start: NSPoint, moved: Bool)?
     private var pressLocation: NSPoint?
     private var lastDrag: NSPoint?
     private var isDragging = false
@@ -104,35 +108,40 @@ final class ViewportMetalView: MTKView {
         window?.makeFirstResponder(self)
         let point = location(of: event)
         if let model, let index = model.measurePoint(at: point) {
-            measureDrag = (point, false)
             model.measure.beginDrag(index)
-            NSCursor.closedHand.set()
-            return
-        }
-        if let model, let slot = renderer?.sectionHandle(at: point), let id = model.section.id(forSlot: slot) {
-            sectionDrag = (id, slot, point, event.modifierFlags.contains(.option), false)
+            beginHandleDrag(.measurePoint, at: point)
+        } else if let model, let probe = model.probePoint(at: point) {
+            model.contour.beginProbeDrag(probe)
+            beginHandleDrag(.probe, at: point)
+        } else if let model, let slot = renderer?.sectionHandle(at: point), let id = model.section.id(forSlot: slot) {
             model.section.beginDrag()
-            NSCursor.closedHand.set()
-            return
+            beginHandleDrag(.sectionPlane(section: id, slot: slot, last: point, tilting: event.modifierFlags.contains(.option)), at: point)
+        } else {
+            beginPress(event)
         }
-        beginPress(event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if let drag = measureDrag {
+        if let drag = handleDrag {
             let point = location(of: event)
-            if drag.moved || hypot(point.x - drag.start.x, point.y - drag.start.y) >= Self.clickTolerance {
-                measureDrag = (drag.start, true)
-                model?.dragMeasurePoint(to: point)
+            switch drag.handle {
+            case .measurePoint:
+                // A Measure point waits for the click tolerance, so a click doesn't move it.
+                if drag.moved || hypot(point.x - drag.start.x, point.y - drag.start.y) >= Self.clickTolerance {
+                    handleDrag?.moved = true
+                    model?.dragMeasurePoint(to: point)
+                }
+            case .probe:
+                if drag.moved || hypot(point.x - drag.start.x, point.y - drag.start.y) >= Self.clickTolerance {
+                    handleDrag?.moved = true
+                    model?.dragProbe(to: point)
+                }
+            case .sectionPlane(let section, let slot, let last, let tilting):
+                if let plane = renderer?.sectionPlane(slot, draggedFrom: last, to: point, tilting: tilting) {
+                    model?.section.dragTo(section, plane)
+                }
+                handleDrag = (.sectionPlane(section: section, slot: slot, last: point, tilting: tilting), drag.start, true)
             }
-            return
-        }
-        if let drag = sectionDrag {
-            let point = location(of: event)
-            if let plane = renderer?.sectionPlane(drag.slot, draggedFrom: drag.last, to: point, tilting: drag.tilting) {
-                model?.section.dragTo(drag.section, plane)
-            }
-            sectionDrag = (drag.section, drag.slot, point, drag.tilting, true)
             return
         }
         guard let (dx, dy) = dragDelta(event) else { return }
@@ -144,33 +153,38 @@ final class ViewportMetalView: MTKView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let drag = measureDrag {
-            measureDrag = nil
-            model?.endMeasureDrag()
-            NSCursor.openHand.set()
-            if !drag.moved { // a click on the point: the tool's click
-                let extending = !event.modifierFlags.isDisjoint(with: [.command, .shift])
-                model?.click(at: location(of: event), extending: extending, clickCount: event.clickCount)
+        if let drag = handleDrag {
+            handleDrag = nil
+            switch drag.handle {
+            case .measurePoint:
+                model?.endMeasureDrag()
+            case .probe:
+                model?.endProbeDrag()
+            case .sectionPlane(_, _, _, let tilting):
+                model?.section.endDrag(tilting ? String(localized: "Tilt Section") : String(localized: "Move Section"))
             }
-            return
-        }
-        if let drag = sectionDrag {
-            sectionDrag = nil
-            model?.section.endDrag(drag.tilting ? String(localized: "Tilt Section") : String(localized: "Move Section"))
-            NSCursor.openHand.set()
-            if !drag.moved { // a click on the border: the selection tool's click
-                let extending = !event.modifierFlags.isDisjoint(with: [.command, .shift])
-                model?.click(at: location(of: event), extending: extending, clickCount: event.clickCount)
-            }
+            updateCursor(at: location(of: event))
+            if !drag.moved, model?.isMeasuring == true || !drag.handle.isMeasurePoint { click(event) } // a press on the handle that didn't move: the tool's click
             return
         }
         if !isDragging && event.modifierFlags.contains(.control) {
             showContextMenu(event) // Control-click: same menu as a right-click
         } else if !isDragging {
-            let extending = !event.modifierFlags.isDisjoint(with: [.command, .shift])
-            model?.click(at: location(of: event), extending: extending, clickCount: event.clickCount)
+            click(event)
         }
         endPress()
+        updateCursor(at: location(of: event)) // a press can reset the pointer: show the tool's again
+    }
+
+    private func beginHandleDrag(_ handle: Handle, at point: NSPoint) {
+        handleDrag = (handle, point, false)
+        NSCursor.closedHand.set()
+    }
+
+    /// The active tool's click; ⌘ or ⇧ adds or removes.
+    private func click(_ event: NSEvent) {
+        let extending = !event.modifierFlags.isDisjoint(with: [.command, .shift])
+        model?.click(at: location(of: event), extending: extending, clickCount: event.clickCount)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -195,18 +209,17 @@ final class ViewportMetalView: MTKView {
         }
     }
 
-    /// Esc clears the selection, or the measurement while measuring.
+    /// Esc: the active tool's cancel (the measurement, New Probe, or the selection).
     override func cancelOperation(_ sender: Any?) {
         model?.cancel()
     }
 
-    /// Return finishes a Measure area.
+    /// Return or Enter finishes a Measure area; space and ← → play and step the contour's time steps.
     override func keyDown(with event: NSEvent) {
-        if let model, model.isMeasuring, event.keyCode == 36 || event.keyCode == 76 { // Return, Enter
-            model.measure.finish()
-        } else {
-            super.keyDown(with: event)
-        }
+        if event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           model?.contour.handlePlayerKey(event.keyCode) == true || model?.deformation.handlePlayerKey(event.keyCode) == true { return }
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if !isReturn || model?.finishPicking() != true { super.keyDown(with: event) }
     }
 
     // MARK: - Hover
@@ -214,28 +227,22 @@ final class ViewportMetalView: MTKView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if trackingAreas.isEmpty {
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited,
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate,
                                                                   .activeInKeyWindow, .inVisibleRect],
                                            owner: self))
         }
     }
 
-    /// The selection tool highlights what a click would select.
+    /// The active tool shows what a click would pick.
     override func mouseMoved(with event: NSEvent) {
         let point = location(of: event)
-        // A Measure point can be dragged: an open hand over it.
-        let overPoint = model?.measurePoint(at: point) != nil
-        if overPoint != overMeasurePoint {
-            overMeasurePoint = overPoint
-            (overPoint ? NSCursor.openHand : NSCursor.arrow).set()
-        }
-        // A section plane's border can be dragged: an open hand over it (4 points projected).
-        let handle = overPoint ? nil : renderer?.sectionHandle(at: point)
+        let overPoint = model?.measurePoint(at: point) != nil || model?.probePoint(at: point) != nil
+        let handle = overPoint ? nil : renderer?.sectionHandle(at: point) // 4 points projected
         if handle != sectionHandleShown {
-            if (handle == nil) != (sectionHandleShown == nil) { (handle != nil ? NSCursor.openHand : NSCursor.arrow).set() }
             sectionHandleShown = handle
             renderer?.setSectionHandleHovered(handle)
         }
+        showCursor(overHandle: handle != nil || overPoint, overPoint: overPoint)
         model?.hover(at: point)
     }
 
@@ -244,6 +251,32 @@ final class ViewportMetalView: MTKView {
         if sectionHandleShown != nil {
             sectionHandleShown = nil
             renderer?.setSectionHandleHovered(nil)
+        }
+        NSCursor.arrow.set()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        updateCursor(at: location(of: event))
+    }
+
+    /// A crosshair the whole time Measure or New Probe picks (points can still be dragged); else
+    /// an open hand over a section plane's border, else the arrow. Set on every move: other views
+    /// and presses reset the pointer, so remembering the last one isn't enough.
+    private func updateCursor(at point: NSPoint) {
+        let overPoint = model?.measurePoint(at: point) != nil || model?.probePoint(at: point) != nil
+        showCursor(overHandle: overPoint || (model?.isPicking != true && renderer?.sectionHandle(at: point) != nil),
+                   overPoint: overPoint)
+    }
+
+    /// A point you can drag wins over the crosshair.
+    private func showCursor(overHandle: Bool, overPoint: Bool = false) {
+        if overPoint {
+            NSCursor.openHand.set()
+        } else if model?.isPicking == true {
+            NSCursor.crosshair.set()
+        } else if overHandle {
+            NSCursor.openHand.set()
+        } else {
             NSCursor.arrow.set()
         }
     }

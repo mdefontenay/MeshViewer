@@ -33,9 +33,6 @@ public enum QualityMetric: UInt32, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// The histogram's and the colors' axis is log10 of the value.
-    public var isLogScale: Bool { self == .aspectRatio }
-
     /// Bad values are at the high end of the scale (colors: good blue to bad red).
     public var badIsHigh: Bool { comparison == .above }
 
